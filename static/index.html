@@ -1,0 +1,918 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070b12">
+  <title>四室微波组算力服务器 · 系统控制台</title>
+  <script src="/static/js/theme.js?v=15"></script>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/app.css?v=15">
+  <script src="/static/js/app.js?v=15" defer></script>
+</head>
+<body class="app-body">
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1.5"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></symbol>
+    <symbol id="i-memory" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10v4M10 10v4M14 10v4M18 10v4M6 18v3M18 18v3"/></symbol>
+    <symbol id="i-gpu" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="9" cy="12" r="3"/><circle cx="9" cy="12" r=".6"/><path d="M15 10h4M15 14h4M5 19v2M9 19v2"/></symbol>
+    <symbol id="i-thermometer" viewBox="0 0 24 24"><path d="M14 14.76V5a4 4 0 0 0-8 0v9.76a6 6 0 1 0 8 0Z"/><path d="M10 9v8"/><circle cx="10" cy="18" r="1.5"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h4M11 16.5h4"/></symbol>
+    <symbol id="i-disk" viewBox="0 0 24 24"><path d="M21 12H11a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5a2 2 0 0 0-2-2Z"/><path d="M3 7v7a2 2 0 0 0 2 2h4M7 7h14a2 2 0 0 1 2 2v0H3V7a2 2 0 0 1 2-2h12"/><path d="M17 16h.01"/></symbol>
+    <symbol id="i-network" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.94 0M12 20h.01"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-7 5 14 2.5-7h4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6h.09A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09A1.65 1.65 0 0 0 15 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5"/><path d="M18.5 9A7.5 7.5 0 0 0 5.6 6.4L4 11M5.5 15A7.5 7.5 0 0 0 18.4 17.6L20 13"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m18 6-12 12M6 6l12 12"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0M12 2v10"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M19 12l-7 7-7-7"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="m10.3 3.9-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3.1l-8-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-user-plus" viewBox="0 0 24 24"><path d="M15 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></symbol>
+    <symbol id="i-group" viewBox="0 0 24 24"><path d="M6 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><circle cx="12" cy="7" r="4"/><path d="M2 21v-1.5A3.5 3.5 0 0 1 5.5 16M22 21v-1.5a3.5 3.5 0 0 0-3.5-3.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 4v16M15 4v16"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8V4Z"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.94 0M12 20h.01"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 8l5-5 5 5M12 3v12"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8Z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/></symbol>
+  </svg>
+
+  <div class="ambient ambient-one"></div>
+  <div class="ambient ambient-two"></div>
+  <div class="ambient-grid"></div>
+
+  <div class="app-shell" id="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </div>
+        <div class="brand-copy">
+          <strong>四室微波组</strong>
+          <span>算力服务器</span>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="主导航">
+        <span class="nav-label">MONITOR</span>
+        <button class="nav-item is-active" data-page="overview" type="button">
+          <svg class="icon"><use href="#i-grid"/></svg>
+          <span>系统总览</span>
+          <i class="nav-pulse" aria-hidden="true"></i>
+        </button>
+        <button class="nav-item" data-page="users" type="button">
+          <svg class="icon"><use href="#i-users"/></svg>
+          <span>用户与权限</span>
+          <svg class="icon nav-chevron"><use href="#i-chevron"/></svg>
+        </button>
+        <span class="nav-label nav-label-spaced">SYSTEM</span>
+        <button class="nav-item" data-page="power" type="button">
+          <svg class="icon"><use href="#i-power"/></svg>
+          <span>电源管理</span>
+          <svg class="icon nav-chevron"><use href="#i-chevron"/></svg>
+        </button>
+        <button class="nav-item" id="navSecurityBtn" type="button">
+          <svg class="icon"><use href="#i-shield"/></svg>
+          <span>安全设置</span>
+        </button>
+        <button class="nav-item" id="navRefreshBtn" type="button">
+          <svg class="icon"><use href="#i-refresh"/></svg>
+          <span>重新连接</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-server">
+          <div class="mini-orbit"><span></span></div>
+          <div class="sidebar-server-copy">
+            <span class="eyebrow">CONTROL NODE</span>
+            <strong id="sidebarHostname">--</strong>
+            <small id="sidebarKernel">内核 --</small>
+          </div>
+        </div>
+        <div class="sidebar-user">
+          <div class="avatar avatar-sm">A</div>
+          <div class="sidebar-user-copy">
+            <strong id="sidebarUser">admin</strong>
+            <span>超级管理员</span>
+          </div>
+          <button class="icon-button subtle" id="logoutBtn" type="button" aria-label="退出登录" title="退出登录">
+            <svg class="icon"><use href="#i-logout"/></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-start">
+          <button class="icon-button mobile-menu" id="mobileMenuBtn" type="button" aria-label="打开菜单">
+            <svg class="icon"><use href="#i-menu"/></svg>
+          </button>
+          <div class="page-heading">
+            <span class="eyebrow" id="pageEyebrow">四室微波组算力服务器</span>
+            <h1 id="pageTitle">系统总览</h1>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <div class="connection-pill is-live" id="connectionPill">
+            <span class="live-dot"></span>
+            <span id="connectionLabel">实时连接</span>
+          </div>
+          <div class="clock">
+            <strong id="clock">--:--:--</strong>
+            <span id="clockDate">----</span>
+          </div>
+          <button class="icon-button theme-toggle" type="button" data-theme-toggle aria-label="切换到白色界面" title="切换到白色界面">
+            <svg class="icon theme-icon-sun"><use href="#i-sun"/></svg>
+            <svg class="icon theme-icon-moon"><use href="#i-moon"/></svg>
+          </button>
+          <button class="icon-button" id="topSettingsBtn" type="button" aria-label="安全设置" title="安全设置">
+            <svg class="icon"><use href="#i-settings"/></svg>
+          </button>
+          <button class="icon-button mobile-hide" id="topRefreshBtn" type="button" aria-label="刷新数据" title="刷新数据">
+            <svg class="icon"><use href="#i-refresh"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="content">
+        <section class="page is-active" id="overviewPage" aria-label="系统总览">
+          <div class="notice-banner" id="defaultPasswordBanner" hidden>
+            <div class="notice-icon"><svg class="icon"><use href="#i-alert"/></svg></div>
+            <div class="notice-copy">
+              <strong>正在使用默认密码</strong>
+              <span>为了服务器安全，请立即修改 admin 的登录密码。</span>
+            </div>
+            <button class="button button-small button-warning" id="changeDefaultPasswordBtn" type="button">立即修改</button>
+            <button class="icon-button subtle" id="dismissPasswordBanner" type="button" aria-label="关闭提示">
+              <svg class="icon"><use href="#i-x"/></svg>
+            </button>
+          </div>
+
+          <section class="host-hero">
+            <div class="hero-content">
+              <div class="hero-kicker">
+                <span class="live-dot"></span>
+                <span>LIVE INFRASTRUCTURE</span>
+                <span class="hero-divider"></span>
+                <span id="heroTime">等待遥测数据</span>
+              </div>
+              <div class="hero-title-row">
+                <div>
+                  <div class="hero-name-line">
+                    <h2 id="hostName">--</h2>
+                    <span class="terminal-badge">ROOT NODE</span>
+                  </div>
+                  <p class="hero-subtitle" id="hostCpuModel">正在连接服务器...</p>
+                </div>
+                <div class="hero-orbit" aria-hidden="true">
+                  <div class="orbit-ring ring-one"></div>
+                  <div class="orbit-ring ring-two"></div>
+                  <div class="orbit-core"></div>
+                  <span class="orbit-sat sat-one"></span>
+                  <span class="orbit-sat sat-two"></span>
+                </div>
+              </div>
+              <div class="hero-meta">
+                <span class="meta-chip"><svg class="icon"><use href="#i-server"/></svg><b id="hostOs">--</b></span>
+                <span class="meta-chip"><svg class="icon"><use href="#i-terminal"/></svg><b id="hostKernel">--</b></span>
+                <span class="meta-chip"><svg class="icon"><use href="#i-clock"/></svg>运行 <b id="heroUptime">--</b></span>
+                <span class="meta-chip"><svg class="icon"><use href="#i-activity"/></svg>负载 <b id="heroLoad">--</b></span>
+                <span class="meta-chip"><svg class="icon"><use href="#i-cpu"/></svg><b id="hostSockets">--</b></span>
+              </div>
+            </div>
+            <div class="hero-side">
+              <div class="hero-stat">
+                <span class="eyebrow">PROCESSES</span>
+                <strong id="heroProcesses">--</strong>
+                <span>运行中</span>
+              </div>
+              <div class="hero-stat">
+                <span class="eyebrow">NETWORK</span>
+                <strong id="heroNetwork">--</strong>
+                <span>双向吞吐</span>
+              </div>
+              <div class="hero-stat">
+                <span class="eyebrow">GPU NODES</span>
+                <strong id="heroGpus">--</strong>
+                <span id="heroGpuDetail">计算卡在线</span>
+              </div>
+            </div>
+          </section>
+
+          <div class="kpi-grid">
+            <article class="metric-card accent-cyan">
+              <div class="metric-head">
+                <span class="metric-icon"><svg class="icon"><use href="#i-cpu"/></svg></span>
+                <span class="metric-label">CPU 负载</span>
+                <span class="metric-tag" id="cpuTag">--</span>
+              </div>
+              <div class="metric-body">
+                <div class="metric-ring">
+                  <div class="ring" id="cpuRing" style="--value:0"><span class="ring-inner"></span></div>
+                  <div class="ring-label"><strong id="cpuValue">--</strong><small>%</small></div>
+                </div>
+                <div class="metric-facts">
+                  <div><span>全核频率</span><strong id="cpuFreq">--</strong></div>
+                  <div><span>1 分钟负载</span><strong id="cpuLoad1">--</strong></div>
+                  <div><span>在线 / 逻辑核心</span><strong id="cpuThreads">--</strong></div>
+                </div>
+              </div>
+              <canvas class="sparkline" id="cpuSpark" aria-hidden="true"></canvas>
+            </article>
+
+            <article class="metric-card accent-violet">
+              <div class="metric-head">
+                <span class="metric-icon"><svg class="icon"><use href="#i-memory"/></svg></span>
+                <span class="metric-label">内存占用</span>
+                <span class="metric-tag" id="memTag">--</span>
+              </div>
+              <div class="metric-body">
+                <div class="metric-ring">
+                  <div class="ring" id="memRing" style="--value:0"><span class="ring-inner"></span></div>
+                  <div class="ring-label"><strong id="memValue">--</strong><small>%</small></div>
+                </div>
+                <div class="metric-facts">
+                  <div><span>已使用</span><strong id="memUsed">--</strong></div>
+                  <div><span>可用</span><strong id="memAvail">--</strong></div>
+                  <div><span>缓存</span><strong id="memCached">--</strong></div>
+                </div>
+              </div>
+              <div class="metric-meta" id="memMeta">
+                <span id="memHardware">读取内存硬件…</span>
+                <span id="memBandwidth">理论带宽 --</span>
+              </div>
+              <canvas class="sparkline" id="memSpark" aria-hidden="true"></canvas>
+            </article>
+
+            <article class="metric-card accent-green">
+              <div class="metric-head">
+                <span class="metric-icon"><svg class="icon"><use href="#i-gpu"/></svg></span>
+                <span class="metric-label">GPU 集群</span>
+                <span class="metric-tag" id="gpuTag">--</span>
+              </div>
+              <div class="metric-body">
+                <div class="metric-ring">
+                  <div class="ring" id="gpuRing" style="--value:0"><span class="ring-inner"></span></div>
+                  <div class="ring-label"><strong id="gpuValue">--</strong><small>%</small></div>
+                </div>
+                <div class="metric-facts">
+                  <div><span>显存占用</span><strong id="gpuMemory">--</strong></div>
+                  <div><span>最高温度</span><strong id="gpuTemp">--</strong></div>
+                  <div><span>显存带宽</span><strong id="gpuBandwidth">--</strong></div>
+                </div>
+              </div>
+              <canvas class="sparkline" id="gpuSpark" aria-hidden="true"></canvas>
+            </article>
+
+            <article class="metric-card accent-amber">
+              <div class="metric-head">
+                <span class="metric-icon"><svg class="icon"><use href="#i-thermometer"/></svg></span>
+                <span class="metric-label">散热状态</span>
+                <span class="metric-tag" id="tempTag">--</span>
+              </div>
+              <div class="metric-body">
+                <div class="metric-ring">
+                  <div class="ring" id="tempRing" style="--value:0"><span class="ring-inner"></span></div>
+                  <div class="ring-label"><strong id="tempValue">--</strong><small>°C</small></div>
+                </div>
+                <div class="metric-facts">
+                  <div><span>CPU 峰值</span><strong id="tempCpu">--</strong></div>
+                  <div><span>GPU 峰值</span><strong id="tempGpu">--</strong></div>
+                  <div><span>安全余量</span><strong id="tempMargin">--</strong></div>
+                </div>
+              </div>
+              <canvas class="sparkline" id="tempSpark" aria-hidden="true"></canvas>
+            </article>
+          </div>
+
+          <div class="two-column wide-left">
+            <section class="panel core-panel">
+              <header class="panel-header">
+                <div>
+                  <div class="eyebrow">COMPUTE FABRIC</div>
+                  <h2>处理器阵列</h2>
+                  <p>每核心实时利用率 · 悬停查看核心详情</p>
+                </div>
+                <div class="socket-pills" id="cpuSocketPills"></div>
+              </header>
+              <div class="core-legend">
+                <span>空闲</span>
+                <div class="legend-scale"><i></i></div>
+                <span>满载</span>
+                <span class="legend-meta" id="cpuLegendMeta">--</span>
+              </div>
+              <div class="cpu-sockets" id="cpuSockets">
+                <div class="skeleton-block skeleton-block-tall"></div>
+                <div class="skeleton-block skeleton-block-tall"></div>
+              </div>
+              <div class="cpu-offline" id="cpuOffline" hidden>
+                <div class="socket-head">
+                  <div class="socket-head-left">
+                    <strong>OFFLINE THREADS</strong>
+                    <span id="cpuOfflineMeta">--</span>
+                  </div>
+                  <span class="cpu-offline-badge">NOT SCHEDULABLE</span>
+                </div>
+                <div class="core-grid cpu-offline-grid" id="cpuOfflineGrid"></div>
+              </div>
+            </section>
+
+            <section class="panel thermal-panel">
+              <header class="panel-header">
+                <div>
+                  <div class="eyebrow">TEMPERATURE MONITOR</div>
+                  <h2>温度监控</h2>
+                  <p>CPU、GPU 与硬盘热状态</p>
+                </div>
+                <span class="status-chip" id="thermalStatus">监测中</span>
+              </header>
+              <div class="thermal-hero">
+                <span class="eyebrow">SYSTEM MAX</span>
+                <div class="thermal-big"><strong id="thermalMax">--</strong><span>°C</span></div>
+                <div class="thermal-bar"><span id="thermalBar"></span></div>
+                <div class="thermal-scale"><span>30°</span><span>60°</span><span>90°+</span></div>
+              </div>
+              <div class="thermal-list" id="thermalList">
+                <div class="skeleton-line"></div>
+                <div class="skeleton-line"></div>
+                <div class="skeleton-line"></div>
+              </div>
+            </section>
+          </div>
+
+          <section class="panel gpu-panel">
+            <header class="panel-header">
+              <div>
+                <div class="eyebrow">ACCELERATOR ARRAY</div>
+                <h2>GPU 计算节点</h2>
+                <p>利用率、显存、功率与计算进程</p>
+              </div>
+              <div class="panel-actions">
+                <span class="status-chip status-chip-green" id="gpuStatusChip"><span class="status-dot"></span>在线</span>
+              </div>
+            </header>
+            <div class="gpu-grid" id="gpuGrid">
+              <div class="skeleton-block skeleton-gpu"></div>
+              <div class="skeleton-block skeleton-gpu"></div>
+            </div>
+          </section>
+
+          <div class="two-column">
+            <section class="panel disk-panel">
+              <header class="panel-header">
+                <div>
+                  <div class="eyebrow">STORAGE POOLS</div>
+                  <h2>存储空间</h2>
+                  <p>本地文件系统实时容量</p>
+                </div>
+                <span class="status-chip" id="diskStatusChip">读取中</span>
+              </header>
+              <div class="disk-summary">
+                <div>
+                  <span>总容量</span>
+                  <strong id="diskTotal">--</strong>
+                </div>
+                <div>
+                  <span>已使用</span>
+                  <strong id="diskUsedTotal">--</strong>
+                </div>
+                <div>
+                  <span>可用</span>
+                  <strong id="diskFreeTotal">--</strong>
+                </div>
+              </div>
+              <div class="disk-list" id="diskList">
+                <div class="skeleton-line"></div>
+                <div class="skeleton-line"></div>
+              </div>
+            </section>
+
+            <section class="panel network-panel">
+              <header class="panel-header">
+                <div>
+                  <div class="eyebrow">NETWORK FLOW</div>
+                  <h2>网络吞吐</h2>
+                  <p>物理接口双方向速率</p>
+                </div>
+                <span class="status-chip" id="networkStatus">--</span>
+              </header>
+              <div class="network-rates">
+                <div class="network-rate network-rate-in">
+                  <span class="rate-icon"><svg class="icon"><use href="#i-download"/></svg></span>
+                  <div><span>下行</span><strong id="netRxRate">--</strong></div>
+                </div>
+                <div class="network-rate network-rate-out">
+                  <span class="rate-icon"><svg class="icon"><use href="#i-upload"/></svg></span>
+                  <div><span>上行</span><strong id="netTxRate">--</strong></div>
+                </div>
+              </div>
+              <div class="network-chart-wrap">
+                <canvas id="netChart" class="network-chart" aria-hidden="true"></canvas>
+                <div class="network-legend"><span><i class="in"></i>接收</span><span><i class="out"></i>发送</span></div>
+              </div>
+              <div class="network-footer">
+                <span><b id="netInterfaces">--</b> 个接口</span>
+                <span>累计接收 <b id="netTotalRx">--</b></span>
+                <span>累计发送 <b id="netTotalTx">--</b></span>
+              </div>
+            </section>
+          </div>
+
+          <section class="panel processes-panel">
+            <header class="panel-header process-header">
+              <div>
+                <div class="eyebrow">LIVE PROCESS TREE</div>
+                <h2>实时进程 <span class="count-badge" id="processCountBadge">--</span></h2>
+                <p>资源占用最高的进程 · 操作需二次确认</p>
+              </div>
+              <div class="process-toolbar">
+                <label class="search-box">
+                  <svg class="icon"><use href="#i-search"/></svg>
+                  <input id="processSearch" type="search" placeholder="搜索进程、用户或 PID" autocomplete="off">
+                </label>
+                <button class="button button-ghost button-icon-text" id="processPauseBtn" type="button">
+                  <svg class="icon"><use href="#i-pause"/></svg>
+                  <span>暂停</span>
+                </button>
+                <span class="status-chip" id="processStatus">LIVE</span>
+              </div>
+            </header>
+            <div class="table-wrap process-table-wrap">
+              <table class="data-table process-table">
+                <thead>
+                  <tr>
+                    <th>进程</th>
+                    <th>用户</th>
+                    <th><button class="sort-button" data-sort="pid" type="button">PID</button></th>
+                    <th><button class="sort-button is-active" data-sort="cpu" type="button">CPU <span class="sort-arrow">↓</span></button></th>
+                    <th><button class="sort-button" data-sort="memory" type="button">内存</button></th>
+                    <th>GPU 显存</th>
+                    <th class="align-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="processTableBody">
+                  <tr class="empty-row"><td colspan="7"><div class="table-loading"><span class="spinner"></span>正在采集进程...</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <section class="page" id="usersPage" aria-label="用户与权限" hidden>
+          <section class="users-hero">
+            <div>
+              <div class="hero-kicker"><span class="live-dot"></span><span>IDENTITY &amp; ACCESS</span></div>
+              <h2>用户与权限中心</h2>
+              <p>管理 Linux 账户、共享用户组与 <code>/data/scratch</code> 访问目录。</p>
+            </div>
+            <div class="users-hero-actions">
+              <button class="button button-primary" id="addUserBtn" type="button">
+                <svg class="icon"><use href="#i-user-plus"/></svg>
+                添加用户
+              </button>
+              <button class="button button-ghost" id="addGroupBtn" type="button">
+                <svg class="icon"><use href="#i-group"/></svg>
+                添加用户组
+              </button>
+            </div>
+          </section>
+
+          <div class="stats-grid">
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-cyan"><svg class="icon"><use href="#i-users"/></svg></span>
+              <div><span>普通用户</span><strong id="userCount">--</strong></div>
+              <small id="userCountHint">UID ≥ 1000</small>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-violet"><svg class="icon"><use href="#i-group"/></svg></span>
+              <div><span>用户组</span><strong id="groupCount">--</strong></div>
+              <small>含系统用户组</small>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-green"><svg class="icon"><use href="#i-wifi"/></svg></span>
+              <div><span>在线会话</span><strong id="onlineCount">--</strong></div>
+              <small id="onlineHint">SSH / TTY</small>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-amber"><svg class="icon"><use href="#i-disk"/></svg></span>
+              <div><span>用户磁盘占用</span><strong id="userDiskTotal">--</strong></div>
+              <small id="usageUpdated">等待计算</small>
+            </article>
+          </div>
+
+          <div class="two-column users-layout">
+            <section class="panel users-panel">
+              <header class="panel-header users-panel-header">
+                <div>
+                  <div class="eyebrow">ACCOUNT DIRECTORY</div>
+                  <h2>用户目录</h2>
+                  <p>账户资源与磁盘用量会实时汇总</p>
+                </div>
+                <div class="process-toolbar">
+                  <label class="search-box">
+                    <svg class="icon"><use href="#i-search"/></svg>
+                    <input id="userSearch" type="search" placeholder="搜索用户名或用户组" autocomplete="off">
+                  </label>
+                  <button class="icon-button" id="refreshUsageBtn" type="button" title="重新计算磁盘用量" aria-label="重新计算磁盘用量">
+                    <svg class="icon"><use href="#i-refresh"/></svg>
+                  </button>
+                </div>
+              </header>
+              <div class="user-filter-row">
+                <label class="switch-label">
+                  <input type="checkbox" id="showSystemUsers">
+                  <span class="switch"></span>
+                  显示系统账户
+                </label>
+                <span class="table-hint" id="userTableHint">加载中...</span>
+              </div>
+              <div class="table-wrap user-table-wrap">
+                <table class="data-table user-table">
+                  <thead>
+                    <tr>
+                      <th>用户</th>
+                      <th>用户组</th>
+                      <th>实时资源</th>
+                      <th>磁盘用量</th>
+                      <th>登录状态</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="usersTableBody">
+                    <tr class="empty-row"><td colspan="6"><div class="table-loading"><span class="spinner"></span>正在读取账户...</div></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <aside class="users-side">
+              <section class="panel groups-panel">
+                <header class="panel-header">
+                  <div>
+                    <div class="eyebrow">GROUPS</div>
+                    <h2>用户组</h2>
+                  </div>
+                  <span class="count-badge" id="groupCountBadge">--</span>
+                </header>
+                <div class="group-list" id="groupList">
+                  <div class="skeleton-line"></div>
+                  <div class="skeleton-line"></div>
+                </div>
+              </section>
+
+              <section class="panel sessions-panel">
+                <header class="panel-header">
+                  <div>
+                    <div class="eyebrow">ACTIVE SESSIONS</div>
+                    <h2>在线会话</h2>
+                  </div>
+                  <span class="status-chip status-chip-green"><span class="status-dot"></span><span id="sessionCount">0</span></span>
+                </header>
+                <div class="session-list" id="sessionsList">
+                  <div class="skeleton-line"></div>
+                </div>
+              </section>
+
+              <section class="panel audit-panel">
+                <header class="panel-header">
+                  <div>
+                    <div class="eyebrow">AUDIT TRAIL</div>
+                    <h2>操作审计</h2>
+                  </div>
+                </header>
+                <div class="audit-list" id="auditList">
+                  <div class="skeleton-line"></div>
+                </div>
+              </section>
+            </aside>
+          </div>
+        </section>
+
+        <section class="page" id="powerPage" aria-label="电源管理" hidden>
+          <section class="users-hero power-hero">
+            <div>
+              <div class="hero-kicker"><span class="live-dot"></span><span>POWER CONTROL</span></div>
+              <h2>服务器电源管理</h2>
+              <p>关机或重启会中断全部 SSH、计算任务与网页会话，请提前通知协作者并保存工作。</p>
+            </div>
+            <div class="users-hero-actions">
+              <button class="button button-ghost" id="cancelShutdownBtn" type="button">
+                <svg class="icon"><use href="#i-x"/></svg>
+                取消计划中的操作
+              </button>
+            </div>
+          </section>
+
+          <div class="power-grid">
+            <article class="panel power-card">
+              <div class="power-card-head">
+                <span class="power-card-icon power-icon-warn"><svg class="icon"><use href="#i-refresh"/></svg></span>
+                <div>
+                  <span class="eyebrow">REBOOT</span>
+                  <h3>重启服务器</h3>
+                </div>
+              </div>
+              <p>重新加载内核与驱动，适合驱动更新或系统维护。所有运行中的任务都会被终止。</p>
+              <button class="button button-warning" data-power-action="reboot" type="button">
+                <svg class="icon"><use href="#i-refresh"/></svg>
+                重启服务器
+              </button>
+            </article>
+
+            <article class="panel power-card power-card-danger">
+              <div class="power-card-head">
+                <span class="power-card-icon power-icon-danger"><svg class="icon"><use href="#i-power"/></svg></span>
+                <div>
+                  <span class="eyebrow">SHUTDOWN</span>
+                  <h3>关闭服务器</h3>
+                </div>
+              </div>
+              <p>彻底关闭主机电源。关闭后需要到机房或通过带外管理重新开机，请在操作前确认。</p>
+              <button class="button button-danger" data-power-action="shutdown" type="button">
+                <svg class="icon"><use href="#i-power"/></svg>
+                关闭服务器
+              </button>
+            </article>
+          </div>
+
+          <section class="panel power-safety">
+            <header class="panel-header">
+              <div>
+                <div class="eyebrow">SAFETY CHECKLIST</div>
+                <h2>执行前请确认</h2>
+              </div>
+              <span class="status-chip status-chip-amber"><span class="status-dot"></span>管理员操作</span>
+            </header>
+            <ul class="power-checklist">
+              <li><svg class="icon"><use href="#i-check"/></svg><span>已通知所有在线用户，GPU 训练与长任务已保存或停止。</span></li>
+              <li><svg class="icon"><use href="#i-check"/></svg><span>重要数据已落盘，Scratch 目录中不再有正在写入的文件。</span></li>
+              <li><svg class="icon"><use href="#i-check"/></svg><span>了解关机后必须现场或通过带外管理才能重新开机。</span></li>
+            </ul>
+            <div class="power-audit-note">
+              <svg class="icon"><use href="#i-shield"/></svg>
+              <div>
+                <strong>所有电源操作均写入审计日志</strong>
+                <span>执行时需要输入确认词，延迟操作可在执行前取消。可提前 5 / 15 / 30 / 60 分钟安排。</span>
+              </div>
+            </div>
+          </section>
+        </section>
+      </div>
+
+      <footer class="app-footer">
+        <span>四室微波组 CONTROL <b id="appVersion">v1.0</b></span>
+        <span class="footer-separator"></span>
+        <span>Last sync <b id="lastSync">--</b></span>
+        <span class="footer-spacer"></span>
+        <span id="footerHost">--</span>
+      </footer>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="killModal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="killModalTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon modal-icon-danger"><svg class="icon"><use href="#i-power"/></svg></div>
+      <h2 id="killModalTitle">终止进程</h2>
+      <p class="modal-description">此操作会向目标进程发送信号，未保存的工作可能丢失。</p>
+      <div class="kill-target" id="killTarget"></div>
+      <form id="killForm">
+        <div class="field">
+          <label>终止方式</label>
+          <div class="radio-cards">
+            <label class="radio-card"><input type="radio" name="killSignal" value="TERM" checked><span><strong>SIGTERM</strong><small>优雅请求退出（推荐）</small></span></label>
+            <label class="radio-card"><input type="radio" name="killSignal" value="KILL"><span><strong>SIGKILL</strong><small>强制立即终止</small></span></label>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button class="button button-ghost" type="button" data-close-modal>取消</button>
+          <button class="button button-danger" type="submit" id="confirmKillBtn">
+            <svg class="icon"><use href="#i-power"/></svg>确认终止
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="addUserModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addUserTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon"><svg class="icon"><use href="#i-user-plus"/></svg></div>
+      <h2 id="addUserTitle">创建 Linux 用户</h2>
+      <p class="modal-description">将自动创建 Home 目录、<code>/data/scratch/用户名</code> 共享目录并加入所选用户组。</p>
+      <form id="addUserForm">
+        <div class="form-grid">
+          <div class="field">
+            <label for="newUsername">用户名 <span class="required">*</span></label>
+            <input id="newUsername" name="username" type="text" required pattern="[a-z_][a-z0-9_-]{0,31}" placeholder="例如: zhangsan" autocomplete="off">
+            <small>小写字母、数字、下划线或中划线</small>
+          </div>
+          <div class="field">
+            <label for="newFullName">姓名 / 备注</label>
+            <input id="newFullName" name="fullName" type="text" maxlength="80" placeholder="例如: Zhang San" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="newUserGroup">共享用户组 <span class="required">*</span></label>
+            <select id="newUserGroup" name="group" required></select>
+            <small>用户会通过 usermod -aG 加入</small>
+          </div>
+          <div class="field">
+            <label for="newUserPassword">初始密码</label>
+            <div class="input-with-action">
+              <input id="newUserPassword" name="password" type="text" maxlength="128" placeholder="留空自动生成 20 位强密码" autocomplete="new-password">
+              <button class="inline-button" id="generatePasswordBtn" type="button" title="生成强密码">生成</button>
+            </div>
+            <small>密码长度不限，留空会自动生成；创建只显示一次</small>
+          </div>
+        </div>
+        <div class="command-preview">
+          <div class="command-preview-title"><svg class="icon"><use href="#i-terminal"/></svg>系统操作预览</div>
+          <code>useradd -m -U -s /bin/bash -G &lt;group&gt; &lt;username&gt;</code>
+          <code>mkdir -p /data/scratch/&lt;username&gt;</code>
+          <code>chown -R &lt;username&gt;:&lt;group&gt; /data/scratch/&lt;username&gt;</code>
+          <code>chmod 2755 /data/scratch/&lt;username&gt;</code>
+          <code>chmod -R a+rX /data/scratch/&lt;username&gt;</code>
+          <code>usermod -aG &lt;group&gt; &lt;username&gt;</code>
+        </div>
+        <div class="form-error" id="addUserError" hidden></div>
+        <div class="modal-actions">
+          <button class="button button-ghost" type="button" data-close-modal>取消</button>
+          <button class="button button-primary" type="submit" id="createUserBtn">
+            <svg class="icon"><use href="#i-user-plus"/></svg>创建用户
+          </button>
+        </div>
+      </form>
+      <div class="credential-result" id="userCreatedResult" hidden>
+        <div class="success-seal"><svg class="icon"><use href="#i-check"/></svg></div>
+        <h3>用户创建成功</h3>
+        <p id="userCreatedMessage">请妥善保存以下初始密码。</p>
+        <div class="credential-row" id="generatedPasswordRow">
+          <div><span>用户名</span><strong id="createdUsername">--</strong></div>
+          <div><span>初始密码</span><strong class="mono" id="createdPassword">--</strong></div>
+          <button class="icon-button" id="copyCredentialBtn" type="button" title="复制密码" aria-label="复制密码"><svg class="icon"><use href="#i-copy"/></svg></button>
+        </div>
+        <div class="form-error warnings" id="createdWarnings" hidden></div>
+        <details class="command-details">
+          <summary>查看已执行的系统命令</summary>
+          <div id="createdCommands" class="command-log"></div>
+        </details>
+        <div class="modal-actions">
+          <button class="button button-primary" type="button" data-close-modal>完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="addGroupModal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="addGroupTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon"><svg class="icon"><use href="#i-group"/></svg></div>
+      <h2 id="addGroupTitle">创建用户组</h2>
+      <p class="modal-description">新建的组可用于共享服务器目录权限。</p>
+      <form id="addGroupForm">
+        <div class="field">
+          <label for="newGroupName">用户组名称 <span class="required">*</span></label>
+          <input id="newGroupName" name="name" type="text" required pattern="[a-z_][a-z0-9_-]{0,31}" placeholder="例如: research" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="newGroupGid">GID（可选）</label>
+          <input id="newGroupGid" name="gid" type="number" min="1000" max="60000" placeholder="自动分配">
+        </div>
+        <div class="form-error" id="addGroupError" hidden></div>
+        <div class="modal-actions">
+          <button class="button button-ghost" type="button" data-close-modal>取消</button>
+          <button class="button button-primary" type="submit" id="createGroupBtn">
+            <svg class="icon"><use href="#i-plus"/></svg>创建用户组
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="deleteAccountModal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="deleteAccountTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon modal-icon-danger"><svg class="icon"><use href="#i-trash"/></svg></div>
+      <h2 id="deleteAccountTitle">删除账户</h2>
+      <p class="modal-description" id="deleteAccountDescription">此操作不可撤销。</p>
+      <div class="kill-target" id="deleteAccountTarget"></div>
+      <div class="recovery-note delete-note">
+        <svg class="icon"><use href="#i-alert"/></svg>
+        <div><strong>请确认</strong><span id="deleteAccountNote">删除后无法恢复，请提前备份重要数据。</span></div>
+      </div>
+      <div class="form-error" id="deleteAccountError" hidden></div>
+      <div class="modal-actions">
+        <button class="button button-ghost" type="button" data-close-modal>取消</button>
+        <button class="button button-danger" type="button" id="confirmDeleteAccountBtn">
+          <svg class="icon"><use href="#i-trash"/></svg>确认删除
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="powerModal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="powerModalTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon modal-icon-danger"><svg class="icon"><use href="#i-power"/></svg></div>
+      <h2 id="powerModalTitle">重启服务器</h2>
+      <p class="modal-description" id="powerModalDescription">此操作会中断所有用户会话与运行中的任务。</p>
+      <div class="kill-target" id="powerModalTarget"></div>
+      <form id="powerForm">
+        <div class="field">
+          <label for="powerDelay">执行时间</label>
+          <select id="powerDelay">
+            <option value="0" selected>立即执行</option>
+            <option value="5">5 分钟后</option>
+            <option value="15">15 分钟后</option>
+            <option value="30">30 分钟后</option>
+            <option value="60">60 分钟后</option>
+          </select>
+          <small>延迟执行期间可通过“取消计划中的操作”撤销</small>
+        </div>
+        <div class="field">
+          <label for="powerConfirm">输入 <b id="powerConfirmWord">重启</b> 以确认</label>
+          <input id="powerConfirm" type="text" autocomplete="off" spellcheck="false" placeholder="请输入确认词">
+        </div>
+        <div class="recovery-note delete-note">
+          <svg class="icon"><use href="#i-alert"/></svg>
+          <div><strong>无法从网页撤销立即操作</strong><span id="powerModalNote">执行后当前连接会中断，请确保已保存工作。</span></div>
+        </div>
+        <div class="form-error" id="powerError" hidden></div>
+        <div class="modal-actions">
+          <button class="button button-ghost" type="button" data-close-modal>取消</button>
+          <button class="button button-danger" type="submit" id="confirmPowerBtn">
+            <svg class="icon"><use href="#i-power"/></svg>确认重启
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="passwordModal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="passwordModalTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon"><svg class="icon"><use href="#i-shield"/></svg></div>
+      <h2 id="passwordModalTitle">修改登录密码</h2>
+      <p class="modal-description">修改成功后，所有网页登录会话都会失效，需要重新登录。</p>
+      <form id="passwordForm">
+        <div class="field">
+          <label for="currentPassword">当前密码</label>
+          <input id="currentPassword" type="password" required autocomplete="current-password">
+        </div>
+        <div class="field">
+          <label for="newPassword">新密码</label>
+          <input id="newPassword" type="password" minlength="8" maxlength="256" required autocomplete="new-password">
+          <div class="password-strength"><span id="passwordStrengthBar"></span></div>
+          <small id="passwordStrengthText">至少 8 个字符</small>
+        </div>
+        <div class="field">
+          <label for="confirmPassword">确认新密码</label>
+          <input id="confirmPassword" type="password" minlength="8" maxlength="256" required autocomplete="new-password">
+        </div>
+        <div class="form-error" id="passwordError" hidden></div>
+        <div class="modal-actions">
+          <button class="button button-ghost" type="button" data-close-modal>取消</button>
+          <button class="button button-primary" type="submit" id="savePasswordBtn">
+            <svg class="icon"><use href="#i-shield"/></svg>更新密码
+          </button>
+        </div>
+      </form>
+      <div class="recovery-note">
+        <svg class="icon"><use href="#i-terminal"/></svg>
+        <div><strong>忘记密码？</strong><span>在服务器终端执行：</span><code>sudo python3 /root/web_maner/manage.py reset-password</code></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <div class="app-loader" id="appLoader">
+    <div class="loader-brand">
+      <div class="brand-mark"><span></span><span></span><span></span></div>
+      <span>四室微波组</span>
+    </div>
+    <div class="loader-bar"><span></span></div>
+    <small>正在建立安全连接...</small>
+  </div>
+</body>
+</html>

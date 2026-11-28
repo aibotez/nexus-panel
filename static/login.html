@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070b12">
+  <title>四室微波组服务器管理界面</title>
+  <script src="/static/js/theme.js?v=15"></script>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/app.css?v=15">
+  <script src="/static/js/login.js?v=15" defer></script>
+</head>
+<body class="login-body">
+  <div class="ambient ambient-one"></div>
+  <div class="ambient ambient-two"></div>
+  <div class="ambient-grid"></div>
+  <button class="icon-button login-theme-toggle" type="button" data-theme-toggle aria-label="切换到白色界面" title="切换到白色界面">
+    <svg class="icon theme-icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41"/></svg>
+    <svg class="icon theme-icon-moon" viewBox="0 0 24 24"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8Z"/></svg>
+  </button>
+
+  <main class="login-shell">
+    <section class="login-visual">
+      <div class="login-brand">
+        <div class="brand-mark"><span></span><span></span><span></span></div>
+        <div class="brand-copy"><strong>四室微波组</strong><span>SERVER CONTROL</span></div>
+      </div>
+
+      <div class="login-copy">
+        <div class="hero-kicker"><span class="live-dot"></span><span>REAL-TIME INFRASTRUCTURE</span></div>
+        <h1>四室微波组<br><em>服务器管理界面</em></h1>
+      </div>
+
+      <div class="login-orbit-scene" aria-hidden="true">
+        <div class="scene-grid"></div>
+        <div class="scene-orbit orbit-a"><span class="scene-node"></span></div>
+        <div class="scene-orbit orbit-b"><span class="scene-node node-b"></span></div>
+        <div class="scene-orbit orbit-c"><span class="scene-node node-c"></span></div>
+        <div class="scene-core">
+          <div class="scene-core-inner">
+            <span></span><span></span><span></span><span></span>
+          </div>
+        </div>
+        <div class="scene-tag tag-a"><span>CPU</span><strong>LIVE</strong></div>
+        <div class="scene-tag tag-b"><span>GPU</span><strong>LIVE</strong></div>
+        <div class="scene-tag tag-c"><span>RAM</span><strong>LIVE</strong></div>
+      </div>
+
+      <div class="login-features">
+        <div class="login-feature">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M3 12h4l2.5-7 5 14 2.5-7h4"/></svg>
+          <span><strong>实时遥测</strong><small>2 秒刷新</small></span>
+        </div>
+        <div class="login-feature">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span><strong>安全访问</strong><small>会话与 CSRF</small></span>
+        </div>
+        <div class="login-feature">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1.5"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+          <span><strong>集群管理</strong><small>用户与权限</small></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="login-panel-wrap">
+      <div class="login-panel">
+        <div class="login-panel-head">
+          <span class="eyebrow">SECURE ACCESS</span>
+          <h2>登录控制台</h2>
+          <p>使用管理员凭据访问服务器。</p>
+        </div>
+
+        <form id="loginForm" novalidate>
+          <div class="field login-field">
+            <label for="username">管理员账号</label>
+            <div class="login-input">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <input id="username" name="username" type="text" value="admin" autocomplete="username" spellcheck="false" required maxlength="64">
+            </div>
+          </div>
+          <div class="field login-field">
+            <label for="password">登录密码</label>
+            <div class="login-input">
+              <svg class="icon" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
+              <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256" placeholder="输入密码">
+              <button class="password-toggle" id="passwordToggle" type="button" aria-label="显示密码">
+                <svg class="icon eye-on" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg class="icon eye-off" viewBox="0 0 24 24"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10.6 10.6 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3.1 4.1M6.1 6.1C3.5 8 2 12 2 12s3.5 7 10 7c1.5 0 2.8-.3 4-.9"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="login-error" id="loginError" hidden>
+            <svg class="icon" viewBox="0 0 24 24"><path d="m10.3 3.9-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3.1l-8-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>
+            <span id="loginErrorText">账号或密码错误</span>
+          </div>
+          <button class="button button-primary button-login" id="loginButton" type="submit">
+            <span class="button-label">进入控制台</span>
+            <span class="button-spinner" hidden><span class="spinner"></span>验证中...</span>
+            <svg class="icon button-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          </button>
+        </form>
+
+        <div class="login-hint">
+          <span class="hint-icon"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg></span>
+          <span>默认账号 <b>admin</b> · 默认密码 <b>admin</b>。首次登录后请立即修改。</span>
+        </div>
+
+        <div class="login-footer">
+          <span><i class="live-dot"></i>系统状态 <b id="serverState">检测中</b></span>
+          <span>四室微波组 1.0</span>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

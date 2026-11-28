@@ -1,0 +1,12 @@
+{
+  "host": "0.0.0.0",
+  "port": 8088,
+  "refresh_seconds": 2,
+  "session_hours": 12,
+  "scratch_root": "/data/scratch",
+  "default_group": "usergroup",
+  "top_processes": 80,
+  "user_usage_refresh_seconds": 300,
+  "cookie_secure": false,
+  "trust_proxy": false
+}
