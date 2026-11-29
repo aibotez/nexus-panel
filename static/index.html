@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#070b12">
   <title>四室微波组算力服务器 · 系统控制台</title>
-  <script src="/static/js/theme.js?v=15"></script>
+  <script src="/static/js/theme.js?v=16"></script>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/css/app.css?v=15">
-  <script src="/static/js/app.js?v=15" defer></script>
+  <link rel="stylesheet" href="/static/css/app.css?v=23">
+  <script src="/static/js/app.js?v=23" defer></script>
 </head>
 <body class="app-body">
   <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -81,6 +81,16 @@
           <span>用户与权限</span>
           <svg class="icon nav-chevron"><use href="#i-chevron"/></svg>
         </button>
+        <button class="nav-item" data-page="remotes" type="button">
+          <svg class="icon"><use href="#i-server"/></svg>
+          <span>远端节点</span>
+          <svg class="icon nav-chevron"><use href="#i-chevron"/></svg>
+        </button>
+        <button class="nav-item" data-page="jobs" type="button">
+          <svg class="icon"><use href="#i-activity"/></svg>
+          <span>任务队列</span>
+          <svg class="icon nav-chevron"><use href="#i-chevron"/></svg>
+        </button>
         <span class="nav-label nav-label-spaced">SYSTEM</span>
         <button class="nav-item" data-page="power" type="button">
           <svg class="icon"><use href="#i-power"/></svg>
@@ -110,7 +120,7 @@
           <div class="avatar avatar-sm">A</div>
           <div class="sidebar-user-copy">
             <strong id="sidebarUser">admin</strong>
-            <span>超级管理员</span>
+            <span id="sidebarRole">超级管理员</span>
           </div>
           <button class="icon-button subtle" id="logoutBtn" type="button" aria-label="退出登录" title="退出登录">
             <svg class="icon"><use href="#i-logout"/></svg>
@@ -137,6 +147,7 @@
             <span class="live-dot"></span>
             <span id="connectionLabel">实时连接</span>
           </div>
+          <span class="role-pill" id="rolePill" hidden>只读账户</span>
           <div class="clock">
             <strong id="clock">--:--:--</strong>
             <span id="clockDate">----</span>
@@ -155,6 +166,13 @@
       </header>
 
       <div class="content">
+        <div class="readonly-banner" id="readonlyBanner" hidden>
+          <svg class="icon"><use href="#i-shield"/></svg>
+          <div>
+            <strong>当前为只读账户</strong>
+            <span>可以查看实时遥测、用户、进程、任务队列与节点信息；修改操作仅限管理员。</span>
+          </div>
+        </div>
         <section class="page is-active" id="overviewPage" aria-label="系统总览">
           <div class="notice-banner" id="defaultPasswordBanner" hidden>
             <div class="notice-icon"><svg class="icon"><use href="#i-alert"/></svg></div>
@@ -190,6 +208,26 @@
                   <div class="orbit-core"></div>
                   <span class="orbit-sat sat-one"></span>
                   <span class="orbit-sat sat-two"></span>
+                </div>
+              </div>
+              <div class="hero-queue" id="heroQueue">
+                <div class="hero-queue-head">
+                  <span class="hero-queue-eyebrow"><span class="live-dot"></span>SLURM QUEUE</span>
+                  <a class="hero-queue-link" href="#jobs">任务列表 <span aria-hidden="true">→</span></a>
+                </div>
+                <div class="hero-queue-grid">
+                  <div class="hero-queue-item is-running" title="Slurm 正在计算的任务数">
+                    <span class="hero-queue-label">计算中</span>
+                    <div class="hero-queue-value"><strong id="heroSlurmRunning">--</strong><small>RUNNING</small></div>
+                  </div>
+                  <div class="hero-queue-item is-pending" title="Slurm 排队中的任务数">
+                    <span class="hero-queue-label">排队中</span>
+                    <div class="hero-queue-value"><strong id="heroSlurmPending">--</strong><small>PENDING</small></div>
+                  </div>
+                  <div class="hero-queue-item is-cores" title="可用核心 / 总核心">
+                    <span class="hero-queue-label">可用核心</span>
+                    <div class="hero-queue-value"><strong id="heroSlurmCpus">-- / --</strong><small>空闲 / 总核心</small></div>
+                  </div>
                 </div>
               </div>
               <div class="hero-meta">
@@ -304,6 +342,27 @@
               <canvas class="sparkline" id="tempSpark" aria-hidden="true"></canvas>
             </article>
           </div>
+
+          <section class="panel cluster-panel">
+            <header class="panel-header">
+              <div>
+                <div class="eyebrow">DISTRIBUTED FABRIC</div>
+                <h2>集群节点 <span class="count-badge" id="clusterCount">1</span></h2>
+                <p>本机与在线远端节点的实时算力遥测</p>
+              </div>
+              <div class="panel-actions cluster-actions">
+                <label class="switch-label" title="关闭后分布式脚本只在本机运行全部任务" data-admin-only>
+                  <input type="checkbox" id="computeToggle">
+                  <span class="switch"></span>
+                  远端参与计算
+                </label>
+                <button class="button button-ghost button-small" id="manageRemotesBtn" type="button">管理节点</button>
+              </div>
+            </header>
+            <div class="cluster-grid" id="clusterGrid">
+              <div class="skeleton-block skeleton-cluster"></div>
+            </div>
+          </section>
 
           <div class="two-column wide-left">
             <section class="panel core-panel">
@@ -486,11 +545,11 @@
               <p>管理 Linux 账户、共享用户组与 <code>/data/scratch</code> 访问目录。</p>
             </div>
             <div class="users-hero-actions">
-              <button class="button button-primary" id="addUserBtn" type="button">
+              <button class="button button-primary" id="addUserBtn" type="button" data-admin-only>
                 <svg class="icon"><use href="#i-user-plus"/></svg>
                 添加用户
               </button>
-              <button class="button button-ghost" id="addGroupBtn" type="button">
+              <button class="button button-ghost" id="addGroupBtn" type="button" data-admin-only>
                 <svg class="icon"><use href="#i-group"/></svg>
                 添加用户组
               </button>
@@ -533,7 +592,7 @@
                     <svg class="icon"><use href="#i-search"/></svg>
                     <input id="userSearch" type="search" placeholder="搜索用户名或用户组" autocomplete="off">
                   </label>
-                  <button class="icon-button" id="refreshUsageBtn" type="button" title="重新计算磁盘用量" aria-label="重新计算磁盘用量">
+                  <button class="icon-button" id="refreshUsageBtn" type="button" title="重新计算磁盘用量" aria-label="重新计算磁盘用量" data-admin-only>
                     <svg class="icon"><use href="#i-refresh"/></svg>
                   </button>
                 </div>
@@ -608,6 +667,205 @@
           </div>
         </section>
 
+        <section class="page" id="remotesPage" aria-label="远端节点" hidden>
+          <section class="users-hero remote-hero">
+            <div>
+              <div class="hero-kicker"><span class="live-dot"></span><span>DISTRIBUTED COMPUTE</span></div>
+              <h2>分布式算力集群</h2>
+              <p>接入 B 服务器等远端节点，实时查看 CPU / GPU 遥测，并控制是否把参数扫描任务分发给远端。</p>
+            </div>
+            <div class="users-hero-actions">
+              <button class="button button-primary" id="addRemoteBtn" type="button" data-admin-only>
+                <svg class="icon"><use href="#i-server"/></svg>
+                添加远端节点
+              </button>
+              <button class="button button-ghost" id="refreshRemotesBtn" type="button">
+                <svg class="icon"><use href="#i-refresh"/></svg>
+                刷新状态
+              </button>
+            </div>
+          </section>
+
+          <div class="stats-grid">
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-cyan"><svg class="icon"><use href="#i-server"/></svg></span>
+              <div><span>已配置节点</span><strong id="remoteCount">--</strong></div>
+              <small>不含本机</small>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-green"><svg class="icon"><use href="#i-wifi"/></svg></span>
+              <div><span>在线节点</span><strong id="remoteOnlineCount">--</strong></div>
+              <small id="remoteOnlineHint">探测中</small>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-violet"><svg class="icon"><use href="#i-cpu"/></svg></span>
+              <div><span>远端逻辑核心</span><strong id="remoteCoreCount">--</strong></div>
+              <small>在线节点合计</small>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-amber"><svg class="icon"><use href="#i-gpu"/></svg></span>
+              <div><span>远端 GPU</span><strong id="remoteGpuCount">--</strong></div>
+              <small>在线节点合计</small>
+            </article>
+          </div>
+
+          <section class="panel remote-control-panel">
+            <header class="panel-header">
+              <div>
+                <div class="eyebrow">SCHEDULER SWITCH</div>
+                <h2>远端计算参与</h2>
+                <p>distributed_sweep.py 会读取该开关；关闭后全部任务留在本机执行</p>
+              </div>
+              <label class="switch-label switch-label-strong" data-admin-only>
+                <input type="checkbox" id="remoteComputeSwitch">
+                <span class="switch"></span>
+                <span id="remoteComputeLabel">已暂停</span>
+              </label>
+            </header>
+            <div class="remote-control-body">
+              <div class="remote-control-note">
+                <svg class="icon"><use href="#i-shield"/></svg>
+                <div>
+                  <strong>代理令牌只保存在本机</strong>
+                  <span>浏览器看不到明文令牌；节点与开关状态持久化在 <code>data/remotes.json</code>（权限 600）。</span>
+                </div>
+              </div>
+              <div class="remote-control-path">
+                <span>离线接管</span>
+                <strong>远端失联时，本机自动接续其未完成用例</strong>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel remote-list-panel">
+            <header class="panel-header">
+              <div>
+                <div class="eyebrow">REMOTE NODES</div>
+                <h2>节点列表 <span class="count-badge" id="remoteListCount">0</span></h2>
+                <p>每 5 秒探测一次；离线节点不展示实时 CPU / GPU 数据</p>
+              </div>
+              <span class="status-chip" id="remoteListStatus">等待探测</span>
+            </header>
+            <div class="remote-list" id="remoteList">
+              <div class="skeleton-line"></div>
+              <div class="skeleton-line"></div>
+            </div>
+          </section>
+
+          <section class="panel remote-help-panel">
+            <header class="panel-header">
+              <div>
+                <div class="eyebrow">B-SIDE AGENT</div>
+                <h2>B 服务器部署</h2>
+                <p>代理脚本随本项目提供：<code>remote_agent.py</code></p>
+              </div>
+              <span class="status-chip"><svg class="icon" style="width:12px;height:12px"><use href="#i-terminal"/></svg>手动部署</span>
+            </header>
+            <div class="remote-help-grid">
+              <div class="remote-help-step">
+                <span class="remote-step-index">01</span>
+                <div>
+                  <strong>复制并启动代理</strong>
+                  <code class="remote-code">python3 remote_agent.py --host 0.0.0.0 --port 8791 \<br>  --root /var/lib/nexus-agent --slots 2 \<br>  --token &lt;与网页一致的令牌&gt; --allow-ip &lt;本机 IP&gt;</code>
+                </div>
+              </div>
+              <div class="remote-help-step">
+                <span class="remote-step-index">02</span>
+                <div>
+                  <strong>开放受控端口</strong>
+                  <code class="remote-code">sudo ufw allow from &lt;本机 IP&gt; to any port 8791 proto tcp</code>
+                  <span class="remote-help-note">代理默认只接受携带正确令牌的请求，并可选 IP 白名单。</span>
+                </div>
+              </div>
+              <div class="remote-help-step">
+                <span class="remote-step-index">03</span>
+                <div>
+                  <strong>注册为系统服务</strong>
+                  <code class="remote-code">deploy/nexus-remote-agent.service</code>
+                  <span class="remote-help-note">模板内含 systemd 加固参数，替换占位符后启用即可开机自启。</span>
+                </div>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <section class="page" id="jobsPage" aria-label="任务队列" hidden>
+          <section class="users-hero jobs-hero">
+            <div>
+              <div class="hero-kicker"><span class="live-dot"></span><span>SLURM WORKLOAD</span></div>
+              <h2>任务队列</h2>
+              <p>实时查看 Slurm 计算节点上的运行与排队任务、所属用户及核心分配情况。</p>
+            </div>
+            <div class="users-hero-actions">
+              <button class="button button-ghost" id="refreshJobsBtn" type="button">
+                <svg class="icon"><use href="#i-refresh"/></svg>
+                刷新状态
+              </button>
+            </div>
+          </section>
+
+          <div class="stats-grid">
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-green"><svg class="icon"><use href="#i-play"/></svg></span>
+              <div><span>计算中</span><strong id="slurmRunning">--</strong></div>
+              <small>RUNNING 任务</small>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-amber"><svg class="icon"><use href="#i-clock"/></svg></span>
+              <div><span>排队中</span><strong id="slurmPending">--</strong></div>
+              <small>PENDING 任务</small>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-cyan"><svg class="icon"><use href="#i-cpu"/></svg></span>
+              <div><span>可用 / 总核心</span><strong id="slurmCpus">--</strong></div>
+              <small id="slurmCpusHint">空闲 / 全部</small>
+            </article>
+            <article class="stat-card">
+              <span class="stat-icon stat-icon-violet"><svg class="icon"><use href="#i-server"/></svg></span>
+              <div><span>计算节点</span><strong id="slurmNodeCount">--</strong></div>
+              <small id="slurmNodeHint">在线 / 全部</small>
+            </article>
+          </div>
+
+          <section class="panel jobs-panel">
+            <header class="panel-header jobs-panel-header">
+              <div>
+                <div class="eyebrow">SLURM QUEUE</div>
+                <h2>任务列表 <span class="count-badge" id="slurmJobCount">--</span></h2>
+                <p>显示全部用户的运行与排队任务；管理员可直接取消任务。</p>
+              </div>
+              <div class="process-toolbar">
+                <label class="search-box">
+                  <svg class="icon"><use href="#i-search"/></svg>
+                  <input id="slurmSearch" type="search" placeholder="搜索任务、用户或分区" autocomplete="off">
+                </label>
+                <span class="status-chip" id="slurmStatus">读取中</span>
+              </div>
+            </header>
+            <div class="jobs-notice" id="slurmNotice" hidden></div>
+            <div class="table-wrap jobs-table-wrap">
+              <table class="data-table jobs-table">
+                <thead>
+                  <tr>
+                    <th>任务</th>
+                    <th>用户</th>
+                    <th>分区</th>
+                    <th>状态</th>
+                    <th>运行时长</th>
+                    <th>节点</th>
+                    <th>核心</th>
+                    <th>位置 / 排队原因</th>
+                    <th class="align-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="slurmTableBody">
+                  <tr class="empty-row"><td colspan="9"><div class="table-loading"><span class="spinner"></span>正在读取 Slurm 队列...</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
         <section class="page" id="powerPage" aria-label="电源管理" hidden>
           <section class="users-hero power-hero">
             <div>
@@ -616,7 +874,7 @@
               <p>关机或重启会中断全部 SSH、计算任务与网页会话，请提前通知协作者并保存工作。</p>
             </div>
             <div class="users-hero-actions">
-              <button class="button button-ghost" id="cancelShutdownBtn" type="button">
+              <button class="button button-ghost" id="cancelShutdownBtn" type="button" data-admin-only>
                 <svg class="icon"><use href="#i-x"/></svg>
                 取消计划中的操作
               </button>
@@ -633,7 +891,7 @@
                 </div>
               </div>
               <p>重新加载内核与驱动，适合驱动更新或系统维护。所有运行中的任务都会被终止。</p>
-              <button class="button button-warning" data-power-action="reboot" type="button">
+              <button class="button button-warning" data-power-action="reboot" type="button" data-admin-only>
                 <svg class="icon"><use href="#i-refresh"/></svg>
                 重启服务器
               </button>
@@ -648,7 +906,7 @@
                 </div>
               </div>
               <p>彻底关闭主机电源。关闭后需要到机房或通过带外管理重新开机，请在操作前确认。</p>
-              <button class="button button-danger" data-power-action="shutdown" type="button">
+              <button class="button button-danger" data-power-action="shutdown" type="button" data-admin-only>
                 <svg class="icon"><use href="#i-power"/></svg>
                 关闭服务器
               </button>
@@ -711,6 +969,27 @@
           </button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="cancelJobModal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="cancelJobTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon modal-icon-danger"><svg class="icon"><use href="#i-power"/></svg></div>
+      <h2 id="cancelJobTitle">取消 Slurm 任务</h2>
+      <p class="modal-description">将通过 <code>scancel</code> 终止该任务；未保存的计算结果可能丢失。</p>
+      <div class="kill-target" id="cancelJobTarget"></div>
+      <div class="recovery-note delete-note">
+        <svg class="icon"><use href="#i-alert"/></svg>
+        <div><strong>任务会被立即取消</strong><span>正在运行的任务会收到终止信号，排队任务会从队列中移除。</span></div>
+      </div>
+      <div class="form-error" id="cancelJobError" hidden></div>
+      <div class="modal-actions">
+        <button class="button button-ghost" type="button" data-close-modal>保留任务</button>
+        <button class="button button-danger" type="button" id="confirmCancelJobBtn">
+          <svg class="icon"><use href="#i-power"/></svg>确认取消任务
+        </button>
+      </div>
     </div>
   </div>
 
@@ -830,6 +1109,27 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="adminRoleModal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="adminRoleTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon"><svg class="icon"><use href="#i-shield"/></svg></div>
+      <h2 id="adminRoleTitle">授予管理员权限</h2>
+      <p class="modal-description" id="adminRoleDescription">管理员可以执行用户、进程、电源与远端节点管理操作。</p>
+      <div class="kill-target" id="adminRoleTarget"></div>
+      <div class="recovery-note">
+        <svg class="icon"><use href="#i-shield"/></svg>
+        <div><strong>权限即时生效</strong><span id="adminRoleNote">系统账户的管理员权限可随时收回。</span></div>
+      </div>
+      <div class="form-error" id="adminRoleError" hidden></div>
+      <div class="modal-actions">
+        <button class="button button-ghost" type="button" data-close-modal>取消</button>
+        <button class="button button-primary" type="button" id="confirmAdminRoleBtn">
+          <svg class="icon"><use href="#i-shield"/></svg>授予管理员
+        </button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="powerModal" hidden>
     <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="powerModalTitle">
       <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
@@ -865,6 +1165,76 @@
           </button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="remoteModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="remoteModalTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon"><svg class="icon"><use href="#i-server"/></svg></div>
+      <h2 id="remoteModalTitle">添加远端节点</h2>
+      <p class="modal-description">远端需先部署 <code>remote_agent.py</code>，并填写与 B 端 <code>--token</code> 相同的访问令牌。</p>
+      <form id="remoteForm">
+        <input type="hidden" id="remoteEditId">
+        <div class="form-grid">
+          <div class="field">
+            <label for="remoteLabel">节点名称 <span class="required">*</span></label>
+            <input id="remoteLabel" type="text" maxlength="40" required placeholder="例如: 服务器2（远端）" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="remoteSlots">并发任务数</label>
+            <input id="remoteSlots" type="number" min="1" max="32" value="2">
+            <small>远端最多同时运行的用例数量</small>
+          </div>
+          <div class="field remote-field-wide">
+            <label for="remoteUrl">节点地址 <span class="required">*</span></label>
+            <input id="remoteUrl" type="text" required placeholder="http://192.168.1.20:8791" autocomplete="off" spellcheck="false">
+            <small>只填写协议、IP 与端口；默认补全 http://</small>
+          </div>
+          <div class="field remote-field-wide">
+            <label for="remoteToken">代理令牌 <span class="required" id="remoteTokenRequired">*</span></label>
+            <div class="input-with-action">
+              <input id="remoteToken" type="text" maxlength="256" autocomplete="off" spellcheck="false" placeholder="至少 16 位，与 B 端 --token 一致">
+              <button class="inline-button" id="remoteTokenGenBtn" type="button" title="生成随机令牌">生成</button>
+            </div>
+            <small id="remoteTokenHint">令牌仅写入服务器端的 data/remotes.json，不会回显到浏览器。</small>
+          </div>
+        </div>
+        <label class="switch-label remote-enabled-row" id="remoteEnabledRow">
+          <input type="checkbox" id="remoteEnabled" checked>
+          <span class="switch"></span>
+          启用该节点（参与实时监控与计算调度）
+        </label>
+        <div class="remote-test-result" id="remoteTestResult" hidden></div>
+        <div class="form-error" id="remoteFormError" hidden></div>
+        <div class="modal-actions remote-modal-actions">
+          <button class="button button-ghost" id="remoteTestBtn" type="button">
+            <svg class="icon"><use href="#i-wifi"/></svg>测试连接
+          </button>
+          <span class="modal-actions-spacer"></span>
+          <button class="button button-ghost" type="button" data-close-modal>取消</button>
+          <button class="button button-primary" type="submit" id="remoteSaveBtn">
+            <svg class="icon"><use href="#i-check"/></svg>保存节点
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="remoteDeleteModal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="remoteDeleteTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon modal-icon-danger"><svg class="icon"><use href="#i-trash"/></svg></div>
+      <h2 id="remoteDeleteTitle">删除远端节点</h2>
+      <p class="modal-description">删除后本机将停止监控与调度该节点；B 端代理进程与已有任务不受影响。</p>
+      <div class="kill-target" id="remoteDeleteTarget"></div>
+      <div class="form-error" id="remoteDeleteError" hidden></div>
+      <div class="modal-actions">
+        <button class="button button-ghost" type="button" data-close-modal>取消</button>
+        <button class="button button-danger" type="button" id="confirmRemoteDeleteBtn">
+          <svg class="icon"><use href="#i-trash"/></svg>确认删除
+        </button>
+      </div>
     </div>
   </div>
 

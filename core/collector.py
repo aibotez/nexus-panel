@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from typing import Optional
+from typing import Callable, Optional
 
 from .settings import Settings
 
@@ -129,9 +129,14 @@ def _smartctl_temperature(text: str) -> Optional[float]:
 
 
 class MetricsCollector:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        remote_snapshot: Optional[Callable[[], dict]] = None,
+    ) -> None:
         self.settings = settings
         self.interval = settings.refresh_seconds
+        self._remote_snapshot = remote_snapshot
         self._lock = threading.RLock()
         self._snapshot: dict = {"collecting": True, "timestamp": time.time()}
         self._all_processes: list[dict] = []
@@ -306,6 +311,16 @@ class MetricsCollector:
         with self._lock:
             return self._snapshot
 
+    def _remote_payload(self) -> dict:
+        if not callable(self._remote_snapshot):
+            return {"enabled": False, "servers": []}
+        try:
+            payload = self._remote_snapshot()
+        except Exception:
+            LOGGER.exception("remote snapshot failed")
+            return {"enabled": False, "servers": [], "error": "远端状态暂不可用"}
+        return payload if isinstance(payload, dict) else {"enabled": False, "servers": []}
+
     def all_processes(self, query: str = "", limit: int = 300) -> list[dict]:
         with self._lock:
             processes = list(self._all_processes)
@@ -399,6 +414,8 @@ class MetricsCollector:
             "collecting": False,
             "timestamp": now,
             "host": self._system,
+            "nodeLabel": self.settings.node_label,
+            "remotes": self._remote_payload(),
             "uptime": uptime,
             "bootTime": self._boot_time,
             "load": load,

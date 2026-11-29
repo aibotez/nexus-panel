@@ -22,6 +22,8 @@ DEFAULT_CONFIG = {
     "user_usage_refresh_seconds": 300,
     "cookie_secure": False,
     "trust_proxy": False,
+    "node_label": "服务器1",
+    "remote_poll_seconds": 5,
 }
 
 
@@ -37,10 +39,20 @@ class Settings:
     user_usage_refresh_seconds: int = 300
     cookie_secure: bool = False
     trust_proxy: bool = False
+    node_label: str = "服务器1"
+    remote_poll_seconds: int = 5
 
     @property
     def auth_file(self) -> Path:
         return DATA_DIR / "auth.json"
+
+    @property
+    def remotes_file(self) -> Path:
+        return DATA_DIR / "remotes.json"
+
+    @property
+    def roles_file(self) -> Path:
+        return DATA_DIR / "roles.json"
 
     @property
     def usage_file(self) -> Path:
@@ -110,6 +122,7 @@ def load_settings() -> Settings:
     if not scratch_root.startswith("/"):
         scratch_root = "/data/scratch"
     group = str(merged.get("default_group") or "usergroup").strip()
+    node_label = str(merged.get("node_label") or "服务器1").strip()[:40] or "服务器1"
 
     return Settings(
         host=str(merged.get("host") or "0.0.0.0"),
@@ -124,4 +137,6 @@ def load_settings() -> Settings:
         ),
         cookie_secure=_bool(merged.get("cookie_secure"), False),
         trust_proxy=_bool(merged.get("trust_proxy"), False),
+        node_label=node_label,
+        remote_poll_seconds=_bounded_int(merged.get("remote_poll_seconds"), 5, 2, 60),
     )

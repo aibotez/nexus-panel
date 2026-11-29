@@ -7,8 +7,8 @@
   <title>四室微波组服务器管理界面</title>
   <script src="/static/js/theme.js?v=15"></script>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/css/app.css?v=15">
-  <script src="/static/js/login.js?v=15" defer></script>
+  <link rel="stylesheet" href="/static/css/app.css?v=23">
+  <script src="/static/js/login.js?v=23" defer></script>
 </head>
 <body class="login-body">
   <div class="ambient ambient-one"></div>
@@ -67,15 +67,15 @@
         <div class="login-panel-head">
           <span class="eyebrow">SECURE ACCESS</span>
           <h2>登录控制台</h2>
-          <p>使用管理员凭据访问服务器。</p>
+          <p>管理员使用内置账户；普通用户可直接使用 Linux 系统账户登录（只读）。</p>
         </div>
 
         <form id="loginForm" novalidate>
           <div class="field login-field">
-            <label for="username">管理员账号</label>
+            <label for="username">账号</label>
             <div class="login-input">
               <svg class="icon" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-              <input id="username" name="username" type="text" value="admin" autocomplete="username" spellcheck="false" required maxlength="64">
+              <input id="username" name="username" type="text" value="admin" placeholder="admin 或系统用户名" autocomplete="username" spellcheck="false" required maxlength="64">
             </div>
           </div>
           <div class="field login-field">
@@ -102,7 +102,7 @@
 
         <div class="login-hint">
           <span class="hint-icon"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg></span>
-          <span>默认账号 <b>admin</b> · 默认密码 <b>admin</b>。首次登录后请立即修改。</span>
+          <span>内置管理员 <b>admin</b>；普通用户请使用系统账户登录，默认仅可查看。系统密码可在服务器终端用 <b>passwd</b> 修改。</span>
         </div>
 
         <div class="login-footer">

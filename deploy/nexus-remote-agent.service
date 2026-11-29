@@ -1,0 +1,23 @@
+[Unit]
+Description=NEXUS remote compute agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=CHANGE_ME_USER
+Group=CHANGE_ME_GROUP
+WorkingDirectory=/opt/nexus-agent
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /opt/nexus-agent/remote_agent.py --config /opt/nexus-agent/nexus-agent.conf
+Restart=always
+RestartSec=3
+StateDirectory=nexus-agent
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/var/lib/nexus-agent
+
+[Install]
+WantedBy=multi-user.target

@@ -82,7 +82,7 @@
     const username = usernameInput.value.trim();
     const password = passwordInput.value;
     if (!username) {
-      showError("请输入管理员账号");
+      showError("请输入账号");
       usernameInput.focus();
       return;
     }

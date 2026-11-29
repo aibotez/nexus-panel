@@ -22,6 +22,7 @@ from typing import Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from core import __version__
+from core.accounts import RoleError, RoleStore, SystemAuthenticator, validate_regular_user
 from core.auth import (
     SESSION_COOKIE,
     AuthError,
@@ -31,7 +32,9 @@ from core.auth import (
     SessionManager,
 )
 from core.collector import MetricsCollector
+from core.remotes import RemoteError, RemoteMonitor, RemoteStore, probe, summarize_probe
 from core.settings import Settings, load_settings
+from core.slurm import SlurmError, SlurmMonitor
 from core.sysadmin import AuditLog, SystemAdmin, UsageScanner, UserError
 
 LOGGER = logging.getLogger("nexus.http")
@@ -69,17 +72,32 @@ class Application:
         self.auth.initialize()
         self.sessions = SessionManager(settings.session_hours * 3600)
         self.limiter = LoginLimiter()
-        self.metrics = MetricsCollector(settings)
+        self.system_auth = SystemAuthenticator()
+        self.roles = RoleStore(settings.roles_file)
+        self.remotes = RemoteStore(settings.remotes_file)
+        self.remote_monitor = RemoteMonitor(self.remotes, settings.remote_poll_seconds)
+        self.slurm = SlurmMonitor()
+        self.metrics = MetricsCollector(settings, self.remote_monitor.snapshot)
         self.audit = AuditLog(settings.audit_file)
         self.usage = UsageScanner(settings)
         self.admin = SystemAdmin(settings, self.audit, self.usage)
 
+    def is_admin(self, username: str) -> bool:
+        return username == self.auth.username or self.roles.is_admin(username)
+
+    def account_valid(self, username: str) -> bool:
+        if username == self.auth.username:
+            return True
+        return self.system_auth.account_exists(username)
+
     def start_background(self) -> None:
         self.metrics.start()
         self.usage.start()
+        self.remote_monitor.start()
 
     def stop(self) -> None:
         self.stop_event.set()
+        self.remote_monitor.stop()
         self.metrics.stop()
         self.usage.stop()
 
@@ -180,7 +198,30 @@ class NexusHandler(BaseHTTPRequestHandler):
             version = self.app.auth.version()
         except AuthError:
             return None
-        return self.app.sessions.get(token, version)
+        session = self.app.sessions.get(token, version)
+        if session is not None and not self.app.account_valid(session.username):
+            self.app.sessions.revoke(session.token)
+            return None
+        return session
+
+    def _is_admin(self, session: Session) -> bool:
+        return self.app.is_admin(session.username)
+
+    def _require_admin(self, session: Session) -> bool:
+        if self._is_admin(session):
+            return True
+        self._error(403, "当前账户为只读权限，无法执行此操作")
+        return False
+
+    def _require_write(self) -> Optional[Session]:
+        session = self._require_session()
+        if session is None:
+            return None
+        if not self._check_csrf(session):
+            return None
+        if not self._require_admin(session):
+            return None
+        return session
 
     def _require_session(self, *, redirect: bool = False) -> Optional[Session]:
         session = self._current_session()
@@ -298,6 +339,7 @@ class NexusHandler(BaseHTTPRequestHandler):
                 if session is None:
                     self._send_json(200, {"authenticated": False})
                     return
+                builtin = session.username == self.app.auth.username
                 self._send_json(
                     200,
                     {
@@ -305,7 +347,11 @@ class NexusHandler(BaseHTTPRequestHandler):
                         "username": session.username,
                         "csrfToken": session.csrf_token,
                         "expiresAt": session.expires_at,
-                        "isDefaultPassword": self.app.auth.is_default_password(),
+                        "isDefaultPassword": builtin
+                        and self.app.auth.is_default_password(),
+                        "isAdmin": self._is_admin(session),
+                        "isBuiltinAdmin": builtin,
+                        "authSource": "builtin" if builtin else "system",
                         "version": __version__,
                     },
                 )
@@ -324,6 +370,16 @@ class NexusHandler(BaseHTTPRequestHandler):
                 if self._require_session() is None:
                     return
                 payload = self.app.admin.list_users(self.app.metrics.snapshot())
+                builtin = self.app.auth.username
+                admins = set(self.app.roles.admins())
+                for user in payload.get("users", []):
+                    username = str(user.get("username") or "")
+                    user["isAdmin"] = username == builtin or username in admins
+                    user["isBuiltinAdmin"] = username == builtin
+                payload["builtinAdmin"] = builtin
+                payload["adminCount"] = sum(
+                    1 for user in payload.get("users", []) if user.get("isAdmin")
+                )
                 self._send_json(200, {"ok": True, "data": payload})
                 return
             if path == "/api/processes":
@@ -347,6 +403,28 @@ class NexusHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     limit = 30
                 self._send_json(200, {"ok": True, "entries": read_audit(self.app, limit)})
+                return
+            if path == "/api/remotes":
+                if self._require_session() is None:
+                    return
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "data": self.app.remote_monitor.snapshot(),
+                        "nodeLabel": self.app.settings.node_label,
+                        "pollSeconds": self.app.settings.remote_poll_seconds,
+                    },
+                )
+                return
+            if path == "/api/slurm":
+                if self._require_session() is None:
+                    return
+                query = parse_qs(parsed.query)
+                force = (query.get("force") or ["0"])[0] in {"1", "true", "yes"}
+                self._send_json(
+                    200, {"ok": True, "data": self.app.slurm.snapshot(force=force)}
+                )
                 return
             if path in {"/login", "/login/"}:
                 if self._current_session() is not None:
@@ -405,6 +483,9 @@ class NexusHandler(BaseHTTPRequestHandler):
                     return
                 if not self._check_csrf(session):
                     return
+                if session.username != self.app.auth.username:
+                    self._error(403, "系统账户请使用服务器终端的 passwd 命令修改密码")
+                    return
                 body = self._read_json()
                 if body is None:
                     return
@@ -427,8 +508,8 @@ class NexusHandler(BaseHTTPRequestHandler):
                 )
                 return
             if path == "/api/users":
-                session = self._require_session()
-                if session is None or not self._check_csrf(session):
+                session = self._require_write()
+                if session is None:
                     return
                 body = self._read_json()
                 if body is None:
@@ -448,8 +529,8 @@ class NexusHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
                 return
             if path == "/api/groups":
-                session = self._require_session()
-                if session is None or not self._check_csrf(session):
+                session = self._require_write()
+                if session is None:
                     return
                 body = self._read_json()
                 if body is None:
@@ -467,8 +548,8 @@ class NexusHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
                 return
             if path == "/api/users/delete":
-                session = self._require_session()
-                if session is None or not self._check_csrf(session):
+                session = self._require_write()
+                if session is None:
                     return
                 body = self._read_json()
                 if body is None:
@@ -482,11 +563,17 @@ class NexusHandler(BaseHTTPRequestHandler):
                 except UserError as exc:
                     self._send_json(exc.status, {"ok": False, "error": exc.message})
                     return
+                removed = str(body.get("username") or "").strip()
+                self.app.sessions.revoke_all(removed)
+                try:
+                    self.app.roles.set_admin(removed, False)
+                except (RoleError, OSError) as exc:
+                    LOGGER.warning("failed to clean admin role for %s: %s", removed, exc)
                 self._send_json(200, result)
                 return
             if path == "/api/groups/delete":
-                session = self._require_session()
-                if session is None or not self._check_csrf(session):
+                session = self._require_write()
+                if session is None:
                     return
                 body = self._read_json()
                 if body is None:
@@ -503,8 +590,8 @@ class NexusHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
                 return
             if path == "/api/users/refresh-usage":
-                session = self._require_session()
-                if session is None or not self._check_csrf(session):
+                session = self._require_write()
+                if session is None:
                     return
                 self.app.usage.request_refresh()
                 self._send_json(
@@ -512,9 +599,56 @@ class NexusHandler(BaseHTTPRequestHandler):
                     {"ok": True, "message": "磁盘用量重新计算已排入后台队列"},
                 )
                 return
+            if path == "/api/users/admin":
+                session = self._require_write()
+                if session is None:
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                username = str(body.get("username") or "").strip()
+                enabled = body.get("isAdmin")
+                if not isinstance(enabled, bool):
+                    self._error(400, "isAdmin 必须是布尔值")
+                    return
+                if username == self.app.auth.username:
+                    self._error(400, "内置管理员权限不可调整")
+                    return
+                if username == session.username:
+                    self._error(400, "不能修改自己的管理员权限")
+                    return
+                entry = validate_regular_user(username)
+                if entry is None:
+                    self._error(400, "目标账户必须是可登录的普通系统用户")
+                    return
+                username = entry.pw_name
+                try:
+                    state = self.app.roles.set_admin(username, enabled)
+                except RoleError as exc:
+                    self._error(400, str(exc))
+                    return
+                self.app.audit.write(
+                    session.username,
+                    "user.admin",
+                    f"{username}:{'admin' if state else 'readonly'}",
+                    self._client_ip(),
+                    "ok",
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "username": username,
+                        "isAdmin": state,
+                        "message": f"已授予 {username} 管理员权限"
+                        if state
+                        else f"已将 {username} 设为只读账户",
+                    },
+                )
+                return
             if path == "/api/processes/kill":
-                session = self._require_session()
-                if session is None or not self._check_csrf(session):
+                session = self._require_write()
+                if session is None:
                     return
                 body = self._read_json()
                 if body is None:
@@ -531,9 +665,45 @@ class NexusHandler(BaseHTTPRequestHandler):
                     return
                 self._send_json(200, result)
                 return
+            if path == "/api/slurm/cancel":
+                session = self._require_write()
+                if session is None:
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                job_id = body.get("jobId")
+                try:
+                    result = self.app.slurm.cancel(job_id)
+                except SlurmError as exc:
+                    self.app.audit.write(
+                        session.username,
+                        "slurm.cancel",
+                        str(job_id)[:80],
+                        self._client_ip(),
+                        "failed",
+                    )
+                    self._send_json(exc.status, {"ok": False, "error": exc.message})
+                    return
+                self.app.audit.write(
+                    session.username,
+                    "slurm.cancel",
+                    result["jobId"],
+                    self._client_ip(),
+                    "ok",
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "jobId": result["jobId"],
+                        "message": result["message"],
+                    },
+                )
+                return
             if path == "/api/system/power":
-                session = self._require_session()
-                if session is None or not self._check_csrf(session):
+                session = self._require_write()
+                if session is None:
                     return
                 body = self._read_json()
                 if body is None:
@@ -550,6 +720,178 @@ class NexusHandler(BaseHTTPRequestHandler):
                     self._send_json(exc.status, {"ok": False, "error": exc.message})
                     return
                 self._send_json(200, result)
+                return
+            if path == "/api/remotes/add":
+                session = self._require_write()
+                if session is None:
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                try:
+                    entry = self.app.remotes.add(
+                        body.get("label"),
+                        body.get("url"),
+                        body.get("token"),
+                        body.get("slots"),
+                    )
+                except RemoteError as exc:
+                    self._send_json(exc.status, {"ok": False, "error": exc.message})
+                    return
+                self.app.remote_monitor.wake()
+                self.app.audit.write(
+                    session.username,
+                    "remote.add",
+                    entry["label"],
+                    self._client_ip(),
+                    "ok",
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "message": f"已添加远端节点 {entry['label']}",
+                        "server": RemoteStore.public(entry),
+                    },
+                )
+                return
+            if path == "/api/remotes/update":
+                session = self._require_write()
+                if session is None:
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                try:
+                    entry = self.app.remotes.update(
+                        body.get("id"),
+                        label=body.get("label"),
+                        url=body.get("url"),
+                        token=body.get("token"),
+                        slots=body.get("slots"),
+                        enabled=body.get("enabled"),
+                    )
+                except RemoteError as exc:
+                    self._send_json(exc.status, {"ok": False, "error": exc.message})
+                    return
+                self.app.remote_monitor.wake()
+                self.app.audit.write(
+                    session.username,
+                    "remote.update",
+                    entry["label"],
+                    self._client_ip(),
+                    "ok",
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "message": f"已更新远端节点 {entry['label']}",
+                        "server": RemoteStore.public(entry),
+                    },
+                )
+                return
+            if path == "/api/remotes/delete":
+                session = self._require_write()
+                if session is None:
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                try:
+                    entry = self.app.remotes.remove(body.get("id"))
+                except RemoteError as exc:
+                    self._send_json(exc.status, {"ok": False, "error": exc.message})
+                    return
+                self.app.remote_monitor.wake()
+                self.app.audit.write(
+                    session.username,
+                    "remote.delete",
+                    entry["label"],
+                    self._client_ip(),
+                    "ok",
+                )
+                self._send_json(
+                    200, {"ok": True, "message": f"已删除远端节点 {entry['label']}"}
+                )
+                return
+            if path == "/api/remotes/test":
+                session = self._require_write()
+                if session is None:
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                target_url = str(body.get("url") or "").strip()
+                target_token = str(body.get("token") or "").strip()
+                server_id = str(body.get("id") or "").strip()
+                if server_id:
+                    stored = self.app.remotes.get(server_id)
+                    if stored is None:
+                        self._error(404, "节点不存在")
+                        return
+                    target_url = target_url or stored["url"]
+                    target_token = target_token or stored["token"]
+                if not target_url or not target_token:
+                    self._error(400, "请填写节点地址与代理令牌")
+                    return
+                try:
+                    payload = probe(target_url, target_token, timeout=4.0)
+                except RemoteError as exc:
+                    self.app.audit.write(
+                        session.username,
+                        "remote.test",
+                        server_id or target_url[:120],
+                        self._client_ip(),
+                        "failed",
+                    )
+                    self._send_json(exc.status, {"ok": False, "error": exc.message})
+                    return
+                summary = summarize_probe(payload)
+                self.app.audit.write(
+                    session.username,
+                    "remote.test",
+                    server_id or target_url[:120],
+                    self._client_ip(),
+                    "ok",
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "message": "连接成功",
+                        "summary": summary,
+                    },
+                )
+                return
+            if path == "/api/remotes/compute":
+                session = self._require_write()
+                if session is None:
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                enabled = body.get("enabled")
+                if not isinstance(enabled, bool):
+                    self._error(400, "enabled 必须是布尔值")
+                    return
+                state = self.app.remotes.set_compute_enabled(enabled)
+                self.app.remote_monitor.wake()
+                self.app.audit.write(
+                    session.username,
+                    "remote.compute",
+                    "on" if state else "off",
+                    self._client_ip(),
+                    "ok",
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "enabled": state,
+                        "message": "远端节点已加入计算" if state else "远端节点已暂停参与计算",
+                    },
+                )
                 return
             self._error(404, "接口不存在")
         except (BrokenPipeError, ConnectionResetError):
@@ -581,9 +923,26 @@ class NexusHandler(BaseHTTPRequestHandler):
             self.app.limiter.failure(ip)
             self._error(401, "账号或密码错误")
             return
-        if not self.app.auth.verify(username, password):
+        builtin = username == self.app.auth.username
+        if builtin:
+            valid = self.app.auth.verify(username, password)
+            source = "builtin"
+        else:
+            entry = validate_regular_user(username)
+            if entry is None:
+                valid = False
+            else:
+                username = entry.pw_name
+                try:
+                    valid = self.app.system_auth.authenticate(username, password)
+                except Exception as exc:
+                    LOGGER.error("system authentication unavailable: %s", exc)
+                    self._error(503, "系统账户认证暂不可用，请使用内置管理员登录")
+                    return
+            source = "system"
+        if not valid:
             self.app.limiter.failure(ip)
-            self.app.audit.write(username[:64], "auth.login", "web", ip, "denied")
+            self.app.audit.write(username[:64], "auth.login", f"web-{source}", ip, "denied")
             time.sleep(0.35)
             self._error(401, "账号或密码错误")
             return
@@ -595,7 +954,8 @@ class NexusHandler(BaseHTTPRequestHandler):
             return
         session = self.app.sessions.create(username, ip, version)
         cookie = self._session_cookie(session)
-        self.app.audit.write(username, "auth.login", "web", ip, "ok")
+        self.app.audit.write(username, "auth.login", f"web-{source}", ip, "ok")
+        admin = self.app.is_admin(username)
         self._send_json(
             200,
             {
@@ -603,7 +963,10 @@ class NexusHandler(BaseHTTPRequestHandler):
                 "username": session.username,
                 "csrfToken": session.csrf_token,
                 "expiresAt": session.expires_at,
-                "isDefaultPassword": self.app.auth.is_default_password(),
+                "isDefaultPassword": builtin and self.app.auth.is_default_password(),
+                "isAdmin": admin,
+                "isBuiltinAdmin": builtin,
+                "authSource": source,
             },
             cookie=cookie,
         )
@@ -646,7 +1009,9 @@ class NexusHandler(BaseHTTPRequestHandler):
                 now = time.monotonic()
                 if now - last_auth_check > 2:
                     last_auth_check = now
-                    if self.app.sessions.get(session.token, self.app.auth.version()) is None:
+                    active = self.app.sessions.get(session.token, self.app.auth.version())
+                    if active is None or not self.app.account_valid(active.username):
+                        self.app.sessions.revoke(session.token)
                         self._write_chunk(b"event: auth-expired\ndata: {}\n\n")
                         break
                 snapshot = self.app.metrics.snapshot()

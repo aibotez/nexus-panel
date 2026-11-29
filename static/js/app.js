@@ -34,19 +34,39 @@
     auditPromise: null,
     defaultBannerDismissed: sessionStorage.getItem("nexus_default_dismissed") === "1",
     authModalOpen: false,
+    remotes: null,
+    nodeLabel: "服务器1",
+    remotesLoadedAt: 0,
+    lastRemoteRender: 0,
+    remoteEditId: "",
+    remoteDeleteTarget: null,
+    computePending: false,
+    adminTarget: null,
+    slurm: null,
+    slurmPromise: null,
+    slurmLoadedAt: 0,
+    slurmSearch: "",
+    cancelJobTarget: null,
   };
 
   const ACTION_LABELS = {
-    "auth.login": "管理员登录",
+    "auth.login": "账户登录",
     "auth.password": "修改登录密码",
     "user.create": "创建 Linux 用户",
     "user.delete": "删除 Linux 用户",
+    "user.admin": "调整管理员权限",
     "group.create": "创建用户组",
     "group.delete": "删除用户组",
     "process.signal": "终止进程",
+    "slurm.cancel": "取消 Slurm 任务",
     "power.shutdown": "关闭服务器",
     "power.reboot": "重启服务器",
     "power.cancel": "取消计划电源操作",
+    "remote.add": "添加远端节点",
+    "remote.update": "更新远端节点",
+    "remote.delete": "删除远端节点",
+    "remote.test": "测试远端节点",
+    "remote.compute": "切换远端计算",
   };
 
   const SPARK_COLORS = {
@@ -131,6 +151,9 @@
         ensureUsers();
         loadAudit();
       }
+      if (state.currentPage === "overview" || state.currentPage === "jobs") {
+        loadSlurm().catch(() => {});
+      }
       state.booted = true;
       hideLoader();
     } catch (error) {
@@ -146,15 +169,48 @@
         ensureUsers(true).catch(() => {});
       }
     }, 20000);
+    window.setInterval(() => {
+      if (
+        (state.currentPage === "jobs" || state.currentPage === "overview") &&
+        !document.hidden
+      ) {
+        loadSlurm().catch(() => {});
+      }
+    }, 5000);
+  }
+
+  function isAdminSession() {
+    return Boolean(state.session && state.session.isAdmin);
+  }
+
+  function requireAdmin() {
+    if (isAdminSession()) return true;
+    showToast("只读账户", "当前账户只能查看信息，无法执行修改操作", "warning", 4200);
+    return false;
   }
 
   function applySession() {
     const username = state.session.username || "admin";
+    const isAdmin = isAdminSession();
+    const builtin = Boolean(state.session.isBuiltinAdmin);
     setText("#sidebarUser", username);
+    setText("#sidebarRole", builtin ? "内置管理员" : isAdmin ? "管理员" : "只读账户");
     const avatar = $(".sidebar-user .avatar");
     if (avatar) avatar.textContent = username.charAt(0).toUpperCase();
     setText("#appVersion", `v${state.session.version || "1.0"}`);
-    if (state.session.isDefaultPassword && !state.defaultBannerDismissed) {
+    document.body.classList.toggle("readonly-mode", !isAdmin);
+    const rolePill = $("#rolePill");
+    if (rolePill) {
+      rolePill.hidden = isAdmin;
+      rolePill.textContent = builtin ? "只读账户" : "只读账户";
+    }
+    const readonlyBanner = $("#readonlyBanner");
+    if (readonlyBanner) readonlyBanner.hidden = isAdmin;
+    const navSecurity = $("#navSecurityBtn");
+    if (navSecurity) navSecurity.hidden = !builtin;
+    const topSettings = $("#topSettingsBtn");
+    if (topSettings) topSettings.hidden = !builtin;
+    if (state.session.isDefaultPassword && builtin && !state.defaultBannerDismissed) {
       $("#defaultPasswordBanner").hidden = false;
     }
   }
@@ -291,6 +347,14 @@
     renderDisks(data);
     renderNetwork(data);
     renderProcesses(data);
+    renderCluster(data);
+    if (state.currentPage === "remotes") {
+      const now = Date.now();
+      if (data.remotes && now - state.lastRemoteRender > 4000) {
+        state.lastRemoteRender = now;
+        renderRemotePage(data.remotes);
+      }
+    }
     if (state.currentPage === "users" && state.usersLoaded) {
       const now = Date.now();
       if (now - state.lastUsersLiveRender > 4000) {
@@ -850,6 +914,784 @@
     setText("#networkStatus", net.interfaces ? `${net.interfaces} LINKS` : "NO LINK");
   }
 
+  /* --------------------------------------------------------------- cluster */
+  function clampPercent(value) {
+    return Math.max(0, Math.min(100, Number(value) || 0));
+  }
+
+  function telemetrySummary(metrics) {
+    const data = metrics || {};
+    const cpu = data.cpu || {};
+    const mem = data.memory || {};
+    const gpus = Array.isArray(data.gpus) ? data.gpus : [];
+    const utilisations = gpus.map((gpu) => Number(gpu.utilization)).filter(Number.isFinite);
+    const gpuTemps = gpus.map((gpu) => Number(gpu.temperature)).filter(Number.isFinite);
+    const chips =
+      data.temperatures && Array.isArray(data.temperatures.cpu) ? data.temperatures.cpu : [];
+    const chipTemps = chips
+      .map((chip) => Number(chip.max != null ? chip.max : chip.package))
+      .filter(Number.isFinite);
+    const cpuTemp =
+      Number(data.temperatures && data.temperatures.maxCpu) ||
+      (chipTemps.length ? Math.max(...chipTemps) : 0);
+    const gpuTemp = gpuTemps.length ? Math.max(...gpuTemps) : 0;
+    const logicalCpus = Number(cpu.logicalCpus) || Number(cpu.onlineCpus) || 0;
+    const onlineCpus = Number(cpu.onlineCpus) || logicalCpus;
+    const host = data.host || {};
+    const processes = Array.isArray(data.processes) ? data.processes : [];
+    return {
+      cpuPercent: clampPercent(cpu.percent),
+      memPercent: clampPercent(mem.percent),
+      memUsed: Number(mem.used) || 0,
+      memTotal: Number(mem.total) || 0,
+      gpuCount: gpus.length,
+      gpuAverage: utilisations.length
+        ? utilisations.reduce((sum, value) => sum + value, 0) / utilisations.length
+        : 0,
+      gpuNames: gpus.map((gpu) => shortGpuName(gpu.name)),
+      cpuTemp,
+      gpuTemp,
+      maxTemp: Math.max(cpuTemp, gpuTemp),
+      logicalCpus,
+      onlineCpus,
+      hostname: host.hostname || "",
+      uptime: Number(data.uptime) || 0,
+      processCount: Number(data.processCount) || processes.length,
+    };
+  }
+
+  function remoteJobStats(jobs) {
+    const list = Array.isArray(jobs) ? jobs : [];
+    const stats = { count: list.length, total: 0, done: 0, running: 0, pending: 0, failed: 0 };
+    list.forEach((job) => {
+      stats.total += Number(job.total) || 0;
+      stats.done += Number(job.done) || 0;
+      stats.running += Number(job.running) || 0;
+      stats.pending += Number(job.pending) || 0;
+      stats.failed += Number(job.failed) || 0;
+    });
+    stats.progress = stats.total ? Math.round((stats.done * 100) / stats.total) : 0;
+    return stats;
+  }
+
+  function clusterBar(label, value) {
+    const percent = clampPercent(value);
+    return `<div class="cluster-bar-row"><span>${label}</span><div class="cluster-bar"><i style="width:${percent.toFixed(1)}%"></i></div><b>${Math.round(percent)}%</b></div>`;
+  }
+
+  function clusterCard(label, role, metrics, options = {}) {
+    const info = telemetrySummary(metrics);
+    const remote = !!options.remote;
+    const gpuText = info.gpuCount ? `${info.gpuCount} × ${info.gpuNames[0] || "GPU"}` : "无 GPU";
+    const jobs = remote ? remoteJobStats(options.jobs) : null;
+    const footerLeft = remote
+      ? jobs && jobs.total
+        ? `任务 ${jobs.done}/${jobs.total} · ${jobs.running} 运行中`
+        : "远端空闲"
+      : `${formatNumber(info.processCount)} 进程 · 运行 ${formatUptime(info.uptime)}`;
+    const footerRight = remote
+      ? `延迟 ${options.latencyMs != null ? `${Math.round(Number(options.latencyMs))} ms` : "--"} · ${options.lastSeen ? timeAgo(options.lastSeen) : "刚刚"}`
+      : "LOCAL TELEMETRY";
+    return `
+      <article class="cluster-card ${remote ? "is-remote" : "is-local"}">
+        <div class="cluster-card-head">
+          <span class="node-status-dot is-online"></span>
+          <div class="cluster-node-copy">
+            <strong>${escapeHtml(label)}</strong>
+            <span>${escapeHtml(info.hostname || "未知主机")} · ${role}</span>
+          </div>
+          <span class="cluster-node-tag ${remote ? "is-remote" : "is-local"}">${remote ? "REMOTE" : "LOCAL"}</span>
+        </div>
+        <div class="cluster-bars">
+          ${clusterBar("CPU", info.cpuPercent)}
+          ${clusterBar("内存", info.memPercent)}
+          ${clusterBar("GPU", info.gpuAverage)}
+        </div>
+        <div class="cluster-facts">
+          <div><span>逻辑核心</span><strong>${info.logicalCpus ? formatNumber(info.logicalCpus) : "--"}</strong></div>
+          <div><span>GPU</span><strong>${escapeHtml(gpuText)}</strong></div>
+          <div><span>温度峰值</span><strong>${info.maxTemp ? `${Math.round(info.maxTemp)} °C` : "--"}</strong></div>
+          <div><span>${remote ? "任务进度" : "内存占用"}</span><strong>${remote ? `${jobs && jobs.total ? jobs.progress : 0}%` : `${formatBytes(info.memUsed)} / ${formatBytes(info.memTotal)}`}</strong></div>
+        </div>
+        <div class="cluster-card-foot"><span>${footerLeft}</span><span>${footerRight}</span></div>
+      </article>`;
+  }
+
+  function renderCluster(data) {
+    const grid = $("#clusterGrid");
+    if (!grid || !data) return;
+    const remotes =
+      data.remotes && Array.isArray(data.remotes.servers) ? data.remotes.servers : [];
+    const onlineRemotes = remotes.filter((server) => server.online && server.metrics);
+    const localLabel = data.nodeLabel || state.nodeLabel || "服务器1";
+    state.nodeLabel = localLabel;
+    const cards = [clusterCard(localLabel, "本机", data)];
+    onlineRemotes.forEach((server) => {
+      cards.push(
+        clusterCard(server.label, "远端节点", server.metrics, {
+          remote: true,
+          jobs: server.jobs,
+          latencyMs: server.latencyMs,
+          lastSeen: server.lastSeen,
+        })
+      );
+    });
+    let hint = "";
+    if (!remotes.length) {
+      hint = `<div class="cluster-hint">
+        <svg class="icon"><use href="#i-server"/></svg>
+        <div><strong>尚未接入远端节点</strong><span>前往“远端节点”页面添加 B 服务器的地址、名称与代理令牌。</span></div>
+      </div>`;
+    } else if (!onlineRemotes.length) {
+      hint = `<div class="cluster-hint is-offline">
+        <svg class="icon"><use href="#i-wifi"/></svg>
+        <div><strong>远端节点暂不可达</strong><span>已配置 ${remotes.length} 个节点，当前无法获取遥测，因此不显示远端实时信息。</span></div>
+      </div>`;
+    }
+    grid.innerHTML = cards.join("") + hint;
+    setText("#clusterCount", cards.length);
+    const toggle = $("#computeToggle");
+    if (toggle) {
+      const enabled = !!(data.remotes && data.remotes.enabled);
+      toggle.disabled = !remotes.length;
+      if (!state.computePending && toggle.checked !== enabled) toggle.checked = enabled;
+    }
+  }
+
+  function renderRemotePage(snapshot) {
+    if (!snapshot || !Array.isArray(snapshot.servers)) return;
+    state.remotes = snapshot;
+    const servers = snapshot.servers;
+    const online = servers.filter((server) => server.online && server.metrics);
+    setText("#remoteCount", formatNumber(servers.length));
+    setText("#remoteOnlineCount", `${online.length} / ${servers.length}`);
+    setText(
+      "#remoteOnlineHint",
+      servers.length ? `${Math.round((online.length * 100) / servers.length)}% 可用` : "未配置节点"
+    );
+    let cores = 0;
+    let gpus = 0;
+    online.forEach((server) => {
+      const info = telemetrySummary(server.metrics);
+      cores += info.logicalCpus;
+      gpus += info.gpuCount;
+    });
+    setText("#remoteCoreCount", formatNumber(cores));
+    setText("#remoteGpuCount", formatNumber(gpus));
+    setText("#remoteListCount", formatNumber(servers.length));
+
+    const chip = $("#remoteListStatus");
+    if (chip) {
+      if (!servers.length) {
+        chip.className = "status-chip";
+        chip.textContent = "未配置";
+      } else if (online.length === servers.length) {
+        chip.className = "status-chip status-chip-green";
+        chip.innerHTML = `<span class="status-dot"></span>全部在线`;
+      } else if (online.length) {
+        chip.className = "status-chip status-chip-warning";
+        chip.innerHTML = `<span class="status-dot"></span>部分在线`;
+      } else {
+        chip.className = "status-chip status-chip-danger";
+        chip.textContent = "全部离线";
+      }
+    }
+
+    const computeSwitch = $("#remoteComputeSwitch");
+    if (computeSwitch) {
+      if (!state.computePending) computeSwitch.checked = !!snapshot.enabled;
+      computeSwitch.disabled = !servers.length;
+    }
+    setText("#remoteComputeLabel", snapshot.enabled ? "已启用" : "已暂停");
+    const toggle = $("#computeToggle");
+    if (toggle) {
+      if (!state.computePending) toggle.checked = !!snapshot.enabled;
+      toggle.disabled = !servers.length;
+    }
+
+    const list = $("#remoteList");
+    if (!list) return;
+    if (!servers.length) {
+      list.innerHTML = `
+        <div class="remote-empty">
+          <svg class="icon"><use href="#i-server"/></svg>
+          <strong>还没有配置远端节点</strong>
+          <span>点击“添加远端节点”，填写 B 服务器的 IP、端口与代理令牌即可开始监控。</span>
+        </div>`;
+      return;
+    }
+    list.innerHTML = servers.map(remoteRow).join("");
+  }
+
+  function remoteRow(server) {
+    const online = !!server.online && !!server.metrics;
+    const enabled = server.enabled !== false;
+    const canManage = isAdminSession();
+    const info = online ? telemetrySummary(server.metrics) : null;
+    const jobs = online ? remoteJobStats(server.jobs) : null;
+    const statusChip = !enabled
+      ? `<span class="status-chip">已停用</span>`
+      : online
+        ? `<span class="status-chip status-chip-green"><span class="status-dot"></span>在线</span>`
+        : `<span class="status-chip status-chip-danger">离线</span>`;
+    const metricsMarkup = online
+      ? `<div><span>CPU</span><strong>${Math.round(info.cpuPercent)}%</strong></div>
+         <div><span>内存</span><strong>${Math.round(info.memPercent)}%</strong></div>
+         <div><span>GPU</span><strong>${info.gpuCount ? `${info.gpuCount} × ${escapeHtml(info.gpuNames[0] || "GPU")}` : "无"}</strong></div>
+         <div><span>任务</span><strong>${jobs.total ? `${jobs.done}/${jobs.total}` : "空闲"}</strong></div>`
+      : `<div class="remote-row-offline-note">${escapeHtml(server.error || "节点不可达，未显示实时数据")}</div>`;
+    return `
+      <article class="remote-row ${online ? "is-online" : "is-offline"} ${enabled ? "" : "is-disabled"}">
+        <div class="remote-row-head">
+          <span class="node-status-dot ${online ? "is-online" : "is-offline"}"></span>
+          <div class="remote-row-copy">
+            <strong>${escapeHtml(server.label)}</strong>
+            <span class="mono">${escapeHtml(server.url)}</span>
+          </div>
+          ${statusChip}
+        </div>
+        <div class="remote-row-metrics">${metricsMarkup}</div>
+        <div class="remote-row-actions">
+          ${canManage
+            ? `<label class="switch-label" title="启用或停用该节点">
+                 <input type="checkbox" data-remote-enable="${escapeHtml(server.id)}" ${enabled ? "checked" : ""}>
+                 <span class="switch"></span>启用
+               </label>
+               <button class="button button-ghost button-small" data-remote-test="${escapeHtml(server.id)}" type="button">测试</button>
+               <button class="button button-ghost button-small" data-remote-edit="${escapeHtml(server.id)}" type="button">编辑</button>
+               <button class="icon-button subtle remote-delete-btn" data-remote-delete="${escapeHtml(server.id)}" type="button" title="删除节点" aria-label="删除节点">
+                 <svg class="icon"><use href="#i-trash"/></svg>
+               </button>`
+            : `<span class="row-readonly">只读账户</span>`}
+        </div>
+        <div class="remote-row-foot">
+          <span>并发 ${Number(server.slots) || 1}</span>
+          <span>${online ? `延迟 ${server.latencyMs != null ? `${Math.round(Number(server.latencyMs))} ms` : "--"}` : escapeHtml(server.error || "无实时数据")}</span>
+          <span>${online ? `最近响应 ${server.lastSeen ? timeAgo(server.lastSeen) : "刚刚"}` : `配置于 ${formatDateTime(server.createdAt)}`}</span>
+        </div>
+      </article>`;
+  }
+
+  async function loadRemotePage(notify = false) {
+    try {
+      const result = await api("/api/remotes");
+      state.nodeLabel = result.nodeLabel || state.nodeLabel;
+      state.remotesLoadedAt = Date.now();
+      state.lastRemoteRender = Date.now();
+      renderRemotePage(result.data);
+      if (notify) showToast("远端状态已刷新", "节点探测结果已更新", "success", 2400);
+    } catch (error) {
+      if (notify) showToast("读取远端节点失败", error.message, "error");
+    }
+  }
+
+  function findRemote(serverId) {
+    const servers = state.remotes && Array.isArray(state.remotes.servers) ? state.remotes.servers : [];
+    return servers.find((server) => server.id === serverId) || null;
+  }
+
+  async function setRemoteCompute(enabled) {
+    if (!requireAdmin()) return;
+    if (state.computePending) return;
+    state.computePending = true;
+    const toggles = [$("#remoteComputeSwitch"), $("#computeToggle")].filter(Boolean);
+    toggles.forEach((element) => {
+      element.disabled = true;
+    });
+    try {
+      const result = await api("/api/remotes/compute", { method: "POST", body: { enabled } });
+      if (state.remotes) state.remotes.enabled = !!result.enabled;
+      toggles.forEach((element) => {
+        element.checked = !!result.enabled;
+      });
+      setText("#remoteComputeLabel", result.enabled ? "已启用" : "已暂停");
+      showToast(
+        result.enabled ? "远端计算已启用" : "远端计算已暂停",
+        result.message || "",
+        "success"
+      );
+    } catch (error) {
+      toggles.forEach((element) => {
+        element.checked = !enabled;
+      });
+      showToast("切换失败", error.message, "error");
+    } finally {
+      state.computePending = false;
+      const hasServers = !!(
+        state.remotes &&
+        Array.isArray(state.remotes.servers) &&
+        state.remotes.servers.length
+      );
+      toggles.forEach((element) => {
+        element.disabled = !hasServers;
+      });
+    }
+  }
+
+  function generateRemoteToken() {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  function openRemoteModal(server) {
+    if (!requireAdmin()) return;
+    $("#remoteForm").reset();
+    state.remoteEditId = server ? server.id : "";
+    $("#remoteEditId").value = state.remoteEditId;
+    setText("#remoteModalTitle", server ? "编辑远端节点" : "添加远端节点");
+    $("#remoteLabel").value = server ? server.label : "";
+    $("#remoteUrl").value = server ? server.url : "";
+    $("#remoteSlots").value = server ? server.slots : 2;
+    $("#remoteEnabled").checked = server ? server.enabled !== false : true;
+    $("#remoteEnabledRow").hidden = !server;
+    $("#remoteToken").value = "";
+    $("#remoteToken").required = !server;
+    $("#remoteTokenRequired").hidden = !!server;
+    $("#remoteToken").placeholder = server
+      ? "留空则保留现有令牌"
+      : "至少 16 位，与 B 端 --token 一致";
+    $("#remoteTokenHint").textContent = server
+      ? "留空保留原令牌；填写新值会覆盖服务器端保存的令牌。"
+      : "令牌仅写入服务器端的 data/remotes.json，不会回显到浏览器。";
+    $("#remoteFormError").hidden = true;
+    $("#remoteTestResult").hidden = true;
+    $("#remoteTestResult").className = "remote-test-result";
+    openModal("remoteModal");
+  }
+
+  async function testRemoteFromModal() {
+    const resultBox = $("#remoteTestResult");
+    const errorBox = $("#remoteFormError");
+    const button = $("#remoteTestBtn");
+    errorBox.hidden = true;
+    resultBox.hidden = true;
+    const id = $("#remoteEditId").value;
+    const url = $("#remoteUrl").value.trim();
+    const token = $("#remoteToken").value.trim();
+    if (!id && !url) {
+      showFormError(errorBox, "请先填写节点地址");
+      return;
+    }
+    if (!id && token.length < 16) {
+      showFormError(errorBox, "代理令牌至少需要 16 个字符");
+      return;
+    }
+    if (token && token.length < 16) {
+      showFormError(errorBox, "代理令牌至少需要 16 个字符");
+      return;
+    }
+    const body = { url, token };
+    if (id) body.id = id;
+    button.disabled = true;
+    button.classList.add("is-loading");
+    try {
+      const result = await api("/api/remotes/test", { method: "POST", body });
+      const summary = result.summary || {};
+      resultBox.innerHTML = `<strong>连接成功</strong><span>${escapeHtml(summary.hostname || "远端节点")} · ${formatNumber(summary.logicalCpus)} 线程 · ${formatNumber(summary.gpuCount)} GPU · 延迟 ${summary.latencyMs != null ? `${Math.round(Number(summary.latencyMs))} ms` : "--"}</span>`;
+      resultBox.className = "remote-test-result is-success";
+      resultBox.hidden = false;
+    } catch (error) {
+      showFormError(errorBox, error.message);
+    } finally {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+    }
+  }
+
+  async function submitRemote(event) {
+    event.preventDefault();
+    const errorBox = $("#remoteFormError");
+    const button = $("#remoteSaveBtn");
+    errorBox.hidden = true;
+    const id = $("#remoteEditId").value;
+    const label = $("#remoteLabel").value.trim();
+    const url = $("#remoteUrl").value.trim();
+    const slots = Math.max(1, Math.min(32, Number($("#remoteSlots").value) || 2));
+    const token = $("#remoteToken").value.trim();
+    const enabled = $("#remoteEnabled").checked;
+    if (!label) {
+      showFormError(errorBox, "请填写节点名称");
+      return;
+    }
+    if (!url) {
+      showFormError(errorBox, "请填写节点地址");
+      return;
+    }
+    if ((!id || token) && token.length < 16) {
+      showFormError(errorBox, "代理令牌至少需要 16 个字符");
+      return;
+    }
+    const body = { label, url, slots };
+    if (id) {
+      body.id = id;
+      body.enabled = enabled;
+    }
+    if (token) body.token = token;
+    button.disabled = true;
+    button.classList.add("is-loading");
+    try {
+      const result = await api(id ? "/api/remotes/update" : "/api/remotes/add", {
+        method: "POST",
+        body,
+      });
+      closeModal("remoteModal");
+      showToast(id ? "节点已更新" : "节点已添加", result.message || "", "success");
+      await loadRemotePage();
+      if (!id) {
+        showToast(
+          "下一步：部署 B 端代理",
+          "将 remote_agent.py 复制到 B 服务器，并使用刚才填写或生成的同一令牌启动。",
+          "warning",
+          7000
+        );
+      }
+    } catch (error) {
+      showFormError(errorBox, error.message);
+    } finally {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+    }
+  }
+
+  async function testRemoteById(serverId, button) {
+    button.disabled = true;
+    button.classList.add("is-loading");
+    try {
+      const result = await api("/api/remotes/test", {
+        method: "POST",
+        body: { id: serverId },
+      });
+      const summary = result.summary || {};
+      showToast(
+        "连接成功",
+        `${summary.hostname || "远端节点"} · ${formatNumber(summary.logicalCpus)} 线程 · ${formatNumber(summary.gpuCount)} GPU · ${summary.latencyMs != null ? `${Math.round(Number(summary.latencyMs))} ms` : ""}`,
+        "success"
+      );
+      loadRemotePage();
+    } catch (error) {
+      showToast("连接失败", error.message, "error");
+    } finally {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+    }
+  }
+
+  async function toggleRemoteEnabled(serverId, enabled, input) {
+    input.disabled = true;
+    try {
+      await api("/api/remotes/update", { method: "POST", body: { id: serverId, enabled } });
+      showToast(
+        enabled ? "节点已启用" : "节点已停用",
+        enabled ? "已恢复实时监控与计算调度" : "已停止监控，且不会参与计算调度",
+        "success",
+        2800
+      );
+      await loadRemotePage();
+    } catch (error) {
+      input.checked = !enabled;
+      showToast("更新失败", error.message, "error");
+    } finally {
+      input.disabled = false;
+    }
+  }
+
+  function openRemoteDelete(server) {
+    state.remoteDeleteTarget = server;
+    const target = $("#remoteDeleteTarget");
+    target.innerHTML = `<div><span>节点</span><strong>${escapeHtml(server.label)}</strong></div><div><span>地址</span><strong class="mono">${escapeHtml(server.url)}</strong></div>`;
+    $("#remoteDeleteError").hidden = true;
+    openModal("remoteDeleteModal");
+  }
+
+  async function submitRemoteDelete() {
+    const server = state.remoteDeleteTarget;
+    if (!server) return;
+    const errorBox = $("#remoteDeleteError");
+    const button = $("#confirmRemoteDeleteBtn");
+    errorBox.hidden = true;
+    button.disabled = true;
+    button.classList.add("is-loading");
+    try {
+      const result = await api("/api/remotes/delete", {
+        method: "POST",
+        body: { id: server.id },
+      });
+      closeModal("remoteDeleteModal");
+      state.remoteDeleteTarget = null;
+      showToast("节点已删除", result.message || "", "success");
+      await loadRemotePage();
+    } catch (error) {
+      showFormError(errorBox, error.message);
+    } finally {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+    }
+  }
+
+  /* ------------------------------------------------------------------ slurm */
+  async function loadSlurm(notify = false, force = false) {
+    if (state.slurmPromise) return state.slurmPromise;
+    state.slurmPromise = api(force ? "/api/slurm?force=1" : "/api/slurm")
+      .then((result) => {
+        state.slurm = result.data;
+        state.slurmLoadedAt = Date.now();
+        renderSlurmPage();
+        if (notify) {
+          const available = Boolean(result.data && result.data.available);
+          showToast(
+            "任务队列已刷新",
+            available ? "Slurm 状态已更新" : (result.data && result.data.reason) || "Slurm 当前不可用",
+            available ? "success" : "warning",
+            3000
+          );
+        }
+        return result.data;
+      })
+      .catch((error) => {
+        if (error.status !== 401) {
+          renderSlurmError(error.message);
+          if (notify) showToast("任务队列读取失败", error.message, "error");
+        }
+        throw error;
+      })
+      .finally(() => {
+        state.slurmPromise = null;
+      });
+    return state.slurmPromise;
+  }
+
+  function renderSlurmPage() {
+    const data = state.slurm || {};
+    const summary = data.summary || {};
+    const available = Boolean(data.available);
+    setText("#slurmRunning", available ? summary.running : "--");
+    setText("#slurmPending", available ? summary.pending : "--");
+    setText(
+      "#slurmCpus",
+      available
+        ? `${Number(summary.idleCpus) || 0} / ${Number(summary.totalCpus) || 0}`
+        : "-- / --"
+    );
+    setText(
+      "#slurmCpusHint",
+      available ? `已分配 ${Number(summary.allocatedCpus) || 0} 核` : "等待 Slurm"
+    );
+    setText(
+      "#slurmNodeCount",
+      available
+        ? `${Number(summary.nodesOnline) || 0} / ${Number(summary.nodes) || 0}`
+        : "-- / --"
+    );
+    setText("#slurmNodeHint", available ? "在线 / 全部" : "等待 Slurm");
+    setText("#slurmJobCount", available ? data.jobCount : "--");
+    setText("#heroSlurmRunning", available ? summary.running : "--");
+    setText("#heroSlurmPending", available ? summary.pending : "--");
+    setText(
+      "#heroSlurmCpus",
+      available
+        ? `${Number(summary.idleCpus) || 0} / ${Number(summary.totalCpus) || 0}`
+        : "-- / --"
+    );
+    const heroCoreChip = $("#heroSlurmCpus");
+    if (heroCoreChip && heroCoreChip.parentElement) {
+      heroCoreChip.parentElement.title = available
+        ? "可用核心 / 总核心"
+        : data.reason || "Slurm 不可用";
+    }
+    const heroQueue = $("#heroQueue");
+    if (heroQueue) {
+      heroQueue.classList.toggle("is-unavailable", !available);
+      heroQueue.title = available ? "" : data.reason || "Slurm 不可用";
+    }
+
+    const status = $("#slurmStatus");
+    if (status) {
+      status.className = `status-chip ${available ? "status-chip-green" : "status-chip-danger"}`;
+      status.textContent = available ? "SLURM 在线" : "SLURM 不可用";
+    }
+
+    if (!available) {
+      showSlurmNotice(
+        "unavailable",
+        "Slurm 暂不可用",
+        data.reason || "未检测到可用的 Slurm 服务"
+      );
+    } else if (data.truncated) {
+      showSlurmNotice(
+        "warning",
+        "任务数量较多",
+        `当前共有 ${data.jobCount} 个任务，列表仅显示前 ${Array.isArray(data.jobs) ? data.jobs.length : 0} 个。`
+      );
+    } else {
+      hideSlurmNotice();
+    }
+    renderSlurmJobs();
+  }
+
+  function renderSlurmError(message) {
+    state.slurm = null;
+    [
+      "#slurmRunning",
+      "#slurmPending",
+      "#slurmJobCount",
+      "#heroSlurmRunning",
+      "#heroSlurmPending",
+    ].forEach((selector) => setText(selector, "--"));
+    setText("#slurmCpus", "-- / --");
+    setText("#slurmNodeCount", "-- / --");
+    setText("#heroSlurmCpus", "-- / --");
+    const heroCoreChip = $("#heroSlurmCpus");
+    if (heroCoreChip && heroCoreChip.parentElement) {
+      heroCoreChip.parentElement.title = message || "Slurm 不可用";
+    }
+    const heroQueue = $("#heroQueue");
+    if (heroQueue) {
+      heroQueue.classList.add("is-unavailable");
+      heroQueue.title = message || "Slurm 不可用";
+    }
+    const status = $("#slurmStatus");
+    if (status) {
+      status.className = "status-chip status-chip-danger";
+      status.textContent = "读取失败";
+    }
+    showSlurmNotice("unavailable", "无法读取任务队列", message || "请稍后重试");
+    renderSlurmJobs();
+  }
+
+  function showSlurmNotice(type, title, message) {
+    const notice = $("#slurmNotice");
+    if (!notice) return;
+    notice.hidden = false;
+    notice.classList.toggle("is-unavailable", type === "unavailable");
+    const icon = type === "unavailable" ? "i-alert" : "i-clock";
+    notice.innerHTML = `
+      <svg class="icon"><use href="#${icon}"/></svg>
+      <div><strong>${escapeHtml(title)}</strong><span>${escapeHtml(message)}</span></div>`;
+  }
+
+  function hideSlurmNotice() {
+    const notice = $("#slurmNotice");
+    if (!notice) return;
+    notice.hidden = true;
+    notice.innerHTML = "";
+  }
+
+  function renderSlurmJobs() {
+    const body = $("#slurmTableBody");
+    if (!body) return;
+    const data = state.slurm;
+    if (!data) {
+      body.innerHTML = `<tr class="empty-row"><td colspan="9"><div class="empty-state"><svg class="icon"><use href="#i-alert"/></svg>任务队列读取失败</div></td></tr>`;
+      return;
+    }
+    if (!data.available) {
+      body.innerHTML = `<tr class="empty-row"><td colspan="9"><div class="empty-state"><svg class="icon"><use href="#i-alert"/></svg>${escapeHtml(data.reason || "Slurm 暂不可用")}</div></td></tr>`;
+      return;
+    }
+    const query = state.slurmSearch.trim().toLowerCase();
+    const all = Array.isArray(data.jobs) ? data.jobs : [];
+    const jobs = query
+      ? all.filter((job) =>
+          [job.id, job.name, job.user, job.partition, job.state, job.where]
+            .map((value) => String(value || "").toLowerCase())
+            .some((value) => value.includes(query))
+        )
+      : all;
+    if (!jobs.length) {
+      body.innerHTML = query
+        ? `<tr class="empty-row"><td colspan="9"><div class="empty-state"><svg class="icon"><use href="#i-search"/></svg>没有匹配“${escapeHtml(query)}”的任务</div></td></tr>`
+        : `<tr class="empty-row"><td colspan="9"><div class="empty-state"><svg class="icon"><use href="#i-check"/></svg>当前没有运行或排队任务</div></td></tr>`;
+      return;
+    }
+    const canCancel = isAdminSession();
+    body.innerHTML = jobs
+      .map((job) => {
+        const stateName = String(job.state || "").toUpperCase();
+        const stateClass =
+          stateName === "RUNNING"
+            ? "is-running"
+            : stateName === "PENDING"
+              ? "is-pending"
+              : "is-other";
+        const action = canCancel
+          ? `<button class="kill-btn job-cancel-btn" data-cancel-job="${escapeHtml(job.id)}" type="button" title="取消任务 ${escapeHtml(job.id)}">
+               <svg class="icon"><use href="#i-power"/></svg>取消
+             </button>`
+          : `<span class="row-readonly">只读</span>`;
+        return `
+          <tr>
+            <td>
+              <div class="job-main">
+                <span class="job-id">#${escapeHtml(job.id)}</span>
+                <span class="job-name" title="${escapeHtml(job.name)}">${escapeHtml(job.name)}</span>
+              </div>
+            </td>
+            <td><span class="user-pill">${escapeHtml(job.user || "?")}</span></td>
+            <td><span class="mono">${escapeHtml(job.partition || "—")}</span></td>
+            <td><span class="job-state ${stateClass}">${escapeHtml(stateName || "UNKNOWN")}</span></td>
+            <td><span class="mono">${escapeHtml(job.elapsed || "—")}</span></td>
+            <td>${Number(job.nodes) || 0}</td>
+            <td>${Number(job.cpus) || 0}</td>
+            <td><span class="job-where" title="${escapeHtml(job.where || "")}">${escapeHtml(job.where || "—")}</span></td>
+            <td class="align-right">${action}</td>
+          </tr>`;
+      })
+      .join("");
+  }
+
+  function openCancelJobModal(job) {
+    if (!requireAdmin()) return;
+    if (!job) return;
+    state.cancelJobTarget = job;
+    const target = $("#cancelJobTarget");
+    if (target) {
+      target.innerHTML = `
+        <div class="kill-target-glyph">#</div>
+        <div class="kill-target-copy">
+          <strong>${escapeHtml(job.name || "未命名任务")} <span class="pid-value">ID ${escapeHtml(job.id)}</span></strong>
+          <span>${escapeHtml(job.user || "?")} · ${escapeHtml(job.partition || "—")} · ${escapeHtml(job.state || "—")} · ${escapeHtml(job.elapsed || "—")}</span>
+        </div>`;
+    }
+    const error = $("#cancelJobError");
+    if (error) error.hidden = true;
+    openModal("cancelJobModal");
+  }
+
+  async function submitCancelJob() {
+    if (!state.cancelJobTarget) return;
+    const button = $("#confirmCancelJobBtn");
+    const original = button.innerHTML;
+    const errorBox = $("#cancelJobError");
+    button.disabled = true;
+    button.classList.add("is-loading");
+    button.innerHTML = `<span class="spinner"></span>正在取消...`;
+    if (errorBox) errorBox.hidden = true;
+    try {
+      const result = await api("/api/slurm/cancel", {
+        method: "POST",
+        body: { jobId: state.cancelJobTarget.id },
+      });
+      closeModal("cancelJobModal");
+      showToast("任务取消请求已提交", result.message || "", "success");
+      state.cancelJobTarget = null;
+      loadAudit(true);
+      window.setTimeout(() => loadSlurm(false, true).catch(() => {}), 800);
+    } catch (error) {
+      if (errorBox) {
+        errorBox.textContent = error.message;
+        errorBox.hidden = false;
+      }
+      if (error.status === 404) {
+        window.setTimeout(() => loadSlurm(false, true).catch(() => {}), 400);
+      }
+    } finally {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+      button.innerHTML = original;
+    }
+  }
+
   /* --------------------------------------------------------------- process */
   function renderProcesses(data) {
     state.processData = Array.isArray(data.processes) ? data.processes : [];
@@ -931,9 +1773,11 @@
               }
             </td>
             <td class="align-right">
-              <button class="kill-btn" data-pid="${Number(proc.pid)}" type="button" ${protectedPid ? "disabled" : ""} title="${protectedPid ? "受保护进程" : "终止此进程"}">
-                <svg class="icon"><use href="#i-power"/></svg>终止
-              </button>
+              ${isAdminSession()
+                ? `<button class="kill-btn" data-pid="${Number(proc.pid)}" type="button" ${protectedPid ? "disabled" : ""} title="${protectedPid ? "受保护进程" : "终止此进程"}">
+                     <svg class="icon"><use href="#i-power"/></svg>终止
+                   </button>`
+                : `<span class="row-readonly">只读</span>`}
             </td>
           </tr>`;
       })
@@ -983,6 +1827,7 @@
 
   /* ------------------------------------------------------------ kill modal */
   function openKillModal(proc) {
+    if (!requireAdmin()) return;
     if (!proc) return;
     state.killTarget = proc;
     const target = $("#killTarget");
@@ -1126,18 +1971,41 @@
         const avatarColors = avatarStyle(user.username);
         const protectedUser = Boolean(user.protected);
         const deleteDisabled = protectedUser || online;
+        const canManage = isAdminSession();
         const deleteTitle = protectedUser
           ? "系统或保留账户不可删除"
           : online
             ? "用户仍有在线会话，需先退出登录"
             : "删除该用户及其 Home/Scratch 目录";
+        const roleBadge = user.isBuiltinAdmin
+          ? `<span class="role-tag is-builtin">内置管理员</span>`
+          : user.isAdmin
+            ? `<span class="role-tag is-admin">管理员</span>`
+            : `<span class="role-tag">只读</span>`;
+        const actions = canManage
+          ? `${user.isBuiltinAdmin
+              ? ""
+              : `<button class="row-action row-admin ${user.isAdmin ? "is-admin" : ""}" type="button"
+                   data-admin-user="${escapeHtml(user.username)}"
+                   title="${user.isAdmin ? "收回管理员权限" : "授予管理员权限"}"
+                   aria-label="${user.isAdmin ? "收回管理员权限" : "授予管理员权限"}">
+                   <svg class="icon"><use href="#i-shield"/></svg>
+                 </button>`}
+             <button class="row-action ${deleteDisabled ? "" : "row-action-danger"}" type="button"
+               data-delete-user="${escapeHtml(user.username)}"
+               ${deleteDisabled ? "disabled" : ""}
+               title="${escapeHtml(deleteTitle)}"
+               aria-label="${escapeHtml(deleteTitle)}">
+               <svg class="icon"><use href="#${protectedUser ? "i-lock" : "i-trash"}"/></svg>
+             </button>`
+          : `<span class="row-readonly">只读</span>`;
         return `
           <tr data-uid="${user.uid}">
             <td>
               <div class="user-cell">
                 <div class="avatar avatar-md" style="${avatarColors}">${escapeHtml(user.username.charAt(0))}</div>
                 <div class="user-cell-copy">
-                  <strong>${escapeHtml(user.fullName || user.username)}${user.isSystem ? ' <span class="system-account-tag">SYS</span>' : ""} <span class="user-status-dot ${online ? "is-online" : ""}"></span></strong>
+                  <strong>${escapeHtml(user.fullName || user.username)}${user.isSystem ? ' <span class="system-account-tag">SYS</span>' : ""} ${roleBadge} <span class="user-status-dot ${online ? "is-online" : ""}"></span></strong>
                   <span>${escapeHtml(user.username)} · UID ${user.uid}</span>
                 </div>
               </div>
@@ -1165,15 +2033,7 @@
                 <span>${session ? `${escapeHtml(session.tty)} · ${escapeHtml(session.host || "本地")}` : (user.shell || "")}</span>
               </div>
             </td>
-            <td class="row-action-cell">
-              <button class="row-action ${deleteDisabled ? "" : "row-action-danger"}" type="button"
-                data-delete-user="${escapeHtml(user.username)}"
-                ${deleteDisabled ? "disabled" : ""}
-                title="${escapeHtml(deleteTitle)}"
-                aria-label="${escapeHtml(deleteTitle)}">
-                <svg class="icon"><use href="#${protectedUser ? "i-lock" : "i-trash"}"/></svg>
-              </button>
-            </td>
+            <td class="row-action-cell">${actions}</td>
           </tr>`;
       })
       .join("");
@@ -1201,7 +2061,7 @@
           : group.memberCount > 0
             ? `仍有 ${group.memberCount} 名成员`
             : "删除用户组";
-        const action = group.isSystem
+        const action = group.isSystem || !isAdminSession()
           ? ""
           : `<button class="group-delete ${deleteBlocked ? "" : "is-danger"}" type="button"
                data-delete-group="${escapeHtml(group.name)}"
@@ -1310,6 +2170,7 @@
 
   /* ------------------------------------------------------------- add user UI */
   async function openAddUserModal() {
+    if (!requireAdmin()) return;
     const form = $("#addUserForm");
     const result = $("#userCreatedResult");
     form.reset();
@@ -1432,6 +2293,7 @@
 
   /* --------------------------------------------------------- delete account */
   function openDeleteUserModal(username) {
+    if (!requireAdmin()) return;
     const user = ((state.users && state.users.users) || []).find(
       (item) => item.username === username
     );
@@ -1453,6 +2315,7 @@
   }
 
   function openDeleteGroupModal(name) {
+    if (!requireAdmin()) return;
     const group = ((state.users && state.users.groups) || []).find(
       (item) => item.name === name
     );
@@ -1472,6 +2335,66 @@
       "只允许删除没有成员的非系统用户组；默认共享组不可删除。";
     $("#deleteAccountError").hidden = true;
     openModal("deleteAccountModal");
+  }
+
+  function openAdminRoleModal(username) {
+    if (!requireAdmin()) return;
+    const user = ((state.users && state.users.users) || []).find(
+      (item) => item.username === username
+    );
+    if (!user || user.isBuiltinAdmin) return;
+    const granting = !user.isAdmin;
+    state.adminTarget = { username: user.username, isAdmin: granting };
+    setText("#adminRoleTitle", granting ? "授予管理员权限" : "收回管理员权限");
+    setText(
+      "#adminRoleDescription",
+      granting
+        ? "授予后，该账户可管理用户与用户组、终止进程、执行电源操作并配置远端节点。"
+        : "收回后，该账户仅能查看信息，所有修改操作会立即被服务器拒绝。"
+    );
+    $("#adminRoleTarget").innerHTML = `
+      <div class="kill-target-glyph">${escapeHtml(String(user.username).charAt(0).toUpperCase())}</div>
+      <div class="kill-target-copy">
+        <strong>${escapeHtml(user.username)}</strong>
+        <span>UID ${user.uid} · 当前${user.isAdmin ? "为管理员" : "为只读账户"}</span>
+      </div>`;
+    $("#adminRoleNote").textContent = granting
+      ? "内置管理员始终保留权限；系统账户的管理员权限可随时收回。"
+      : "该账户正在使用的网页会话会立刻降为只读，无需等待重新登录。";
+    $("#adminRoleError").hidden = true;
+    const button = $("#confirmAdminRoleBtn");
+    button.className = `button ${granting ? "button-primary" : "button-danger"}`;
+    button.innerHTML = `<svg class="icon"><use href="#i-shield"/></svg>${granting ? "授予管理员" : "收回权限"}`;
+    openModal("adminRoleModal");
+  }
+
+  async function submitAdminRole() {
+    const target = state.adminTarget;
+    if (!target) return;
+    const button = $("#confirmAdminRoleBtn");
+    const errorBox = $("#adminRoleError");
+    errorBox.hidden = true;
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.classList.add("is-loading");
+    button.innerHTML = `<span class="spinner"></span>正在保存...`;
+    try {
+      const result = await api("/api/users/admin", {
+        method: "POST",
+        body: { username: target.username, isAdmin: target.isAdmin },
+      });
+      closeModal("adminRoleModal");
+      state.adminTarget = null;
+      showToast("权限已更新", result.message, "success", 4200);
+      await ensureUsers(true).catch(() => {});
+      loadAudit(true);
+    } catch (error) {
+      showFormError(errorBox, error.message);
+    } finally {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+      button.innerHTML = original;
+    }
   }
 
   async function submitDeleteAccount() {
@@ -1535,6 +2458,7 @@
   }
 
   function openPowerModal(action) {
+    if (!requireAdmin()) return;
     const meta = POWER_META[action];
     if (!meta) return;
     state.powerTarget = action;
@@ -1547,7 +2471,7 @@
       <div class="kill-target-glyph">${meta.glyph}</div>
       <div class="kill-target-copy">
         <strong>四室微波组算力服务器</strong>
-        <span>${escapeHtml(meta.detail)} · 操作人 admin</span>
+        <span>${escapeHtml(meta.detail)} · 操作人 ${escapeHtml((state.session && state.session.username) || "admin")}</span>
       </div>`;
     $("#powerConfirmWord").textContent = meta.word;
     $("#powerModalNote").textContent = meta.note;
@@ -1615,6 +2539,7 @@
   }
 
   async function cancelScheduledPower() {
+    if (!requireAdmin()) return;
     const button = $("#cancelShutdownBtn");
     if (button.disabled) return;
     const original = button.innerHTML;
@@ -1695,6 +2620,7 @@
 
   /* ---------------------------------------------------------------- refresh */
   async function refreshUsage() {
+    if (!requireAdmin()) return;
     const button = $("#refreshUsageBtn");
     if (!button) return;
     button.classList.add("is-spinning");
@@ -1883,11 +2809,16 @@
   /* -------------------------------------------------------------- navigation */
   function applyPageFromHash() {
     const hash = (window.location.hash || "").replace("#", "");
-    setPage(hash === "users" || hash === "power" ? hash : "overview", false);
+    setPage(
+      ["users", "power", "remotes", "jobs"].includes(hash) ? hash : "overview",
+      false
+    );
   }
 
   function setPage(page, updateHash = true) {
-    const target = page === "users" || page === "power" ? page : "overview";
+    const target = ["users", "power", "remotes", "jobs"].includes(page)
+      ? page
+      : "overview";
     state.currentPage = target;
     $$(".nav-item[data-page]").forEach((button) => {
       button.classList.toggle("is-active", button.dataset.page === target);
@@ -1895,12 +2826,18 @@
     const overview = $("#overviewPage");
     const users = $("#usersPage");
     const power = $("#powerPage");
+    const remotes = $("#remotesPage");
+    const jobs = $("#jobsPage");
     if (overview) overview.hidden = target !== "overview";
     if (users) users.hidden = target !== "users";
     if (power) power.hidden = target !== "power";
+    if (remotes) remotes.hidden = target !== "remotes";
+    if (jobs) jobs.hidden = target !== "jobs";
     const titles = {
       overview: "系统总览",
       users: "用户与权限",
+      remotes: "远端节点",
+      jobs: "任务队列",
       power: "电源管理",
     };
     setText("#pageTitle", titles[target]);
@@ -1916,7 +2853,12 @@
       loadAudit();
     } else if (target === "power") {
       loadAudit();
+    } else if (target === "remotes") {
+      loadRemotePage();
+    } else if (target === "jobs") {
+      loadSlurm();
     } else {
+      loadSlurm();
       window.requestAnimationFrame(drawCharts);
     }
   }
@@ -1962,6 +2904,15 @@
   }
 
   function openPasswordModal() {
+    if (!state.session || !state.session.isBuiltinAdmin) {
+      showToast(
+        "系统账户",
+        "系统账户请使用服务器终端的 passwd 命令修改密码",
+        "warning",
+        5200
+      );
+      return;
+    }
     const form = $("#passwordForm");
     form.reset();
     $("#passwordError").hidden = true;
@@ -2032,6 +2983,20 @@
     });
     $("#killForm").addEventListener("submit", submitKill);
 
+    $("#refreshJobsBtn").addEventListener("click", () => loadSlurm(true, true));
+    $("#slurmSearch").addEventListener("input", (event) => {
+      state.slurmSearch = event.target.value;
+      renderSlurmJobs();
+    });
+    $("#slurmTableBody").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-cancel-job]");
+      if (!button || button.disabled) return;
+      const jobs = state.slurm && Array.isArray(state.slurm.jobs) ? state.slurm.jobs : [];
+      const job = jobs.find((item) => String(item.id) === String(button.dataset.cancelJob));
+      if (job) openCancelJobModal(job);
+    });
+    $("#confirmCancelJobBtn").addEventListener("click", submitCancelJob);
+
     $$("[data-power-action]").forEach((button) => {
       button.addEventListener("click", () => openPowerModal(button.dataset.powerAction));
     });
@@ -2048,6 +3013,11 @@
     });
     $("#addGroupForm").addEventListener("submit", submitAddGroup);
     $("#usersTableBody").addEventListener("click", (event) => {
+      const adminButton = event.target.closest("[data-admin-user]");
+      if (adminButton) {
+        openAdminRoleModal(adminButton.dataset.adminUser);
+        return;
+      }
       const button = event.target.closest("[data-delete-user]");
       if (!button || button.disabled) return;
       openDeleteUserModal(button.dataset.deleteUser);
@@ -2058,11 +3028,61 @@
       openDeleteGroupModal(button.dataset.deleteGroup);
     });
     $("#confirmDeleteAccountBtn").addEventListener("click", submitDeleteAccount);
+    $("#confirmAdminRoleBtn").addEventListener("click", submitAdminRole);
     $("#passwordForm").addEventListener("submit", submitPassword);
     $("#newPassword").addEventListener("input", updatePasswordStrength);
     $("#userSearch").addEventListener("input", renderUsers);
     $("#showSystemUsers").addEventListener("change", renderUsers);
     $("#refreshUsageBtn").addEventListener("click", refreshUsage);
+
+    $("#manageRemotesBtn").addEventListener("click", () => {
+      window.location.hash = "remotes";
+    });
+    $("#addRemoteBtn").addEventListener("click", () => openRemoteModal(null));
+    $("#refreshRemotesBtn").addEventListener("click", () => loadRemotePage(true));
+    $("#remoteForm").addEventListener("submit", submitRemote);
+    $("#remoteTestBtn").addEventListener("click", testRemoteFromModal);
+    $("#remoteTokenGenBtn").addEventListener("click", async () => {
+      const token = generateRemoteToken();
+      $("#remoteToken").value = token;
+      const copied = await copyText(token);
+      showToast(
+        "令牌已生成",
+        copied ? "已复制到剪贴板，请配置到 B 服务器的 --token" : "请手动复制并配置到 B 服务器的 --token",
+        copied ? "success" : "warning",
+        5200
+      );
+    });
+    $("#computeToggle").addEventListener("change", (event) => {
+      setRemoteCompute(event.target.checked);
+    });
+    $("#remoteComputeSwitch").addEventListener("change", (event) => {
+      setRemoteCompute(event.target.checked);
+    });
+    $("#confirmRemoteDeleteBtn").addEventListener("click", submitRemoteDelete);
+    $("#remoteList").addEventListener("click", (event) => {
+      const testButton = event.target.closest("[data-remote-test]");
+      if (testButton) {
+        testRemoteById(testButton.dataset.remoteTest, testButton);
+        return;
+      }
+      const editButton = event.target.closest("[data-remote-edit]");
+      if (editButton) {
+        const server = findRemote(editButton.dataset.remoteEdit);
+        if (server) openRemoteModal(server);
+        return;
+      }
+      const deleteButton = event.target.closest("[data-remote-delete]");
+      if (deleteButton) {
+        const server = findRemote(deleteButton.dataset.remoteDelete);
+        if (server) openRemoteDelete(server);
+      }
+    });
+    $("#remoteList").addEventListener("change", (event) => {
+      const input = event.target.closest("[data-remote-enable]");
+      if (!input) return;
+      toggleRemoteEnabled(input.dataset.remoteEnable, input.checked, input);
+    });
 
     $("#generatePasswordBtn").addEventListener("click", () => {
       $("#newUserPassword").value = generatePassword();
@@ -2083,6 +3103,9 @@
       if (!document.hidden) {
         drawCharts();
         if (state.currentPage === "users" && state.usersLoaded) renderUsers();
+        if (state.currentPage === "jobs" || state.currentPage === "overview") {
+          loadSlurm().catch(() => {});
+        }
       }
     });
     document.addEventListener("nexus:themechange", () => {
