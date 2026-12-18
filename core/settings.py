@@ -10,6 +10,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 STATIC_DIR = BASE_DIR / "static"
 CONFIG_FILE = BASE_DIR / "config.json"
+# Single admin-managed fleet config shared by the panel and all users running
+# distributed_sweep.py. Kept outside the 0700 tree so normal users can read it.
+REMOTES_FILE = Path("/etc/nexus/remotes.json")
 
 DEFAULT_CONFIG = {
     "host": "0.0.0.0",
@@ -48,7 +51,7 @@ class Settings:
 
     @property
     def remotes_file(self) -> Path:
-        return DATA_DIR / "remotes.json"
+        return REMOTES_FILE
 
     @property
     def roles_file(self) -> Path:

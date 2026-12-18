@@ -271,13 +271,23 @@ class UsageScanner:
                 check=False,
             )
             if result.returncode != 0:
+                error = (result.stderr or "").strip()[:160] or "du 执行失败"
+            else:
+                error = None
+            output = result.stdout.strip()
+            if output:
+                first = output.split("\t", 1)[0].split(" ", 1)[0]
+                try:
+                    return {"bytes": int(first), "exists": True, "error": error}
+                except ValueError:
+                    pass
+            if result.returncode != 0:
                 return {
                     "bytes": 0,
                     "exists": True,
-                    "error": (result.stderr or "").strip()[:160] or "du 执行失败",
+                    "error": error,
                 }
-            first = result.stdout.strip().split("\t", 1)[0].split(" ", 1)[0]
-            return {"bytes": int(first), "exists": True, "error": None}
+            return {"bytes": 0, "exists": True, "error": "du 输出无法解析"}
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             return {"bytes": 0, "exists": True, "error": str(exc)[:160]}
 
@@ -614,7 +624,7 @@ class SystemAdmin:
         self.audit.write(actor, "group.create", name, ip, "ok", {"gid": entry["gid"]})
         return {"ok": True, "message": "用户组创建成功", "group": entry}
 
-    def delete_user(self, username: object, actor: str, ip: str) -> dict:
+    def delete_user(self, username: object, actor: str, ip: str, force: bool = False) -> dict:
         username = _validate_name(username, "用户名")
         if username in RESERVED_NAMES:
             raise UserError("该用户受系统保护，不能删除", status=403)
@@ -624,9 +634,14 @@ class SystemAdmin:
             raise UserError("用户不存在", status=404) from exc
         if entry.pw_uid < 1000 or entry.pw_uid >= 60000:
             raise UserError("系统账户不能通过面板删除", status=403)
+        if username == actor:
+            raise UserError("不能删除当前登录账户", status=403)
         online = [session for session in self.sessions() if session.get("user") == username]
         if online:
             raise UserError("该用户仍有在线会话，请先退出登录后再删除", status=409)
+        terminated = 0
+        if force:
+            terminated = self._terminate_user_processes(username, entry.pw_uid)
         private_group = None
         try:
             primary = grp.getgrgid(entry.pw_gid)
@@ -648,9 +663,26 @@ class SystemAdmin:
             )
             return result
 
+        def user_exists() -> bool:
+            try:
+                pwd.getpwnam(username)
+                return True
+            except KeyError:
+                return False
+
         result = execute(["userdel", "-r", username])
-        if result.returncode != 0:
-            self.audit.write(actor, "user.delete", username, ip, "error")
+        if result.returncode != 0 and force and user_exists():
+            terminated += self._terminate_user_processes(username, entry.pw_uid)
+            result = execute(["userdel", "-f", "-r", username])
+        if result.returncode != 0 and user_exists():
+            self.audit.write(
+                actor,
+                "user.delete",
+                username,
+                ip,
+                "error",
+                {"force": force, "terminated_processes": terminated},
+            )
             raise _command_error("删除用户失败", result)
 
         warnings: list[str] = []
@@ -674,6 +706,29 @@ class SystemAdmin:
                             f"私有组 {username} 未能删除：{(group_result.stderr or '').strip()[:160]}"
                         )
 
+        home = Path(entry.pw_dir or "")
+        home_removed = False
+        if home.is_symlink():
+            try:
+                home.unlink()
+                home_removed = True
+            except OSError as exc:
+                warnings.append(f"Home 目录 {home} 未能删除：{exc}")
+        elif not home.is_absolute() or len(home.parts) < 3:
+            warnings.append(f"Home 目录 {home} 路径异常，未自动清理")
+        elif home.exists():
+            find_result = execute(
+                ["find", str(home), "-xdev", "-depth", "-delete"],
+                timeout=120,
+            )
+            if not home.exists():
+                home_removed = True
+            else:
+                detail = (find_result.stderr or "").strip()[:160]
+                warnings.append(f"Home 目录 {home} 未能完全删除：{detail or '仍存在'}")
+        else:
+            home_removed = True
+
         scratch = self.scratch_root / username
         scratch_removed = False
         try:
@@ -691,9 +746,11 @@ class SystemAdmin:
         deleted = {
             "username": username,
             "home": entry.pw_dir,
+            "homeRemoved": home_removed,
             "scratch": str(scratch),
             "scratchRemoved": scratch_removed,
             "privateGroupRemoved": group_removed,
+            "terminatedProcesses": terminated,
         }
         self.audit.write(
             actor,
@@ -703,8 +760,11 @@ class SystemAdmin:
             "ok" if not warnings else "partial",
             {
                 "home": entry.pw_dir,
+                "home_removed": home_removed,
                 "scratch_removed": scratch_removed,
                 "private_group_removed": group_removed,
+                "force": force,
+                "terminated_processes": terminated,
                 "warnings": warnings,
             },
         )
@@ -952,6 +1012,52 @@ class SystemAdmin:
             }
         except (OSError, IndexError, ValueError):
             return None
+
+    def _user_process_ids(self, uid: int) -> list[int]:
+        protected = self._protected_pids()
+        pids: list[int] = []
+        try:
+            entries = os.listdir("/proc")
+        except OSError:
+            return pids
+        for entry in entries:
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid in protected:
+                continue
+            info = self._process_info(pid)
+            if info and info["uid"] == uid and info["state"] != "Z":
+                pids.append(pid)
+        return pids
+
+    def _terminate_user_processes(self, username: str, uid: int) -> int:
+        pids = self._user_process_ids(uid)
+        if not pids:
+            return 0
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+        try:
+            _run(["loginctl", "terminate-user", username], timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        remaining = set(pids)
+        deadline = time.monotonic() + 3.0
+        while remaining and time.monotonic() < deadline:
+            for pid in list(remaining):
+                if not Path(f"/proc/{pid}").exists():
+                    remaining.discard(pid)
+            if remaining:
+                time.sleep(0.1)
+        for pid in remaining:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        return len(pids)
 
     def _protected_pids(self) -> set[int]:
         protected = {1, self._server_pid}

@@ -41,6 +41,7 @@
     remoteEditId: "",
     remoteDeleteTarget: null,
     computePending: false,
+    netWaitPending: false,
     adminTarget: null,
     slurm: null,
     slurmPromise: null,
@@ -67,11 +68,25 @@
     "remote.delete": "删除远端节点",
     "remote.test": "测试远端节点",
     "remote.compute": "切换远端计算",
+    "remote.netdelay": "调整离线接管等待",
   };
 
+  const THERMAL_WARN_C = 80;
+  const THERMAL_HOT_C = 90;
+  const THERMAL_SAFE_C = 95;
   const SPARK_COLORS = {
-    dark: { cpu: "#56e6ff", mem: "#ad83ff", gpu: "#46e7a4", temp: "#ffc35c" },
-    light: { cpu: "#087f9c", mem: "#7650d8", gpu: "#0f9468", temp: "#b46f0e" },
+    dark: {
+      cpu: "#ad83ff",
+      mem: "#ad83ff",
+      gpu: "#ad83ff",
+      temp: { cool: "#46e7a4", warm: "#ffc35c", hot: "#ff6b82" },
+    },
+    light: {
+      cpu: "#7650d8",
+      mem: "#7650d8",
+      gpu: "#7650d8",
+      temp: { cool: "#0f9468", warm: "#b46f0e", hot: "#cf3551" },
+    },
   };
 
   const CHART_THEME = {
@@ -372,11 +387,22 @@
     const cpu = data.cpu || {};
     const mem = data.memory || {};
     const gpus = Array.isArray(data.gpus) ? data.gpus : [];
+    const disks = Array.isArray(data.disks) ? data.disks : [];
     const net = data.network || {};
+    const power = data.power || {};
     const load = Array.isArray(data.load) ? data.load : [0, 0, 0];
     const hostname = host.hostname || "--";
     setText("#hostName", hostname);
-    setText("#hostCpuModel", host.cpuModel || "自动检测中");
+    const socketCount = Number(host.sockets) || (Array.isArray(cpu.sockets) ? cpu.sockets.length : 0);
+    const cpuName = shortCpuName(host.cpuModel);
+    const cpuText = host.cpuModel
+      ? (socketCount ? `${socketCount} × ${cpuName}` : cpuName)
+      : "自动检测中";
+    setText("#heroConfigCpu", cpuText);
+    setText("#heroConfigGpu", gpus.length ? gpuInventory(gpus) : "未检测到");
+    setText("#heroConfigMem", mem.total ? formatBytes(mem.total) : "--");
+    const diskTotal = disks.reduce((sum, disk) => sum + (Number(disk.total) || 0), 0);
+    setText("#heroConfigDisk", diskTotal ? formatBytes(diskTotal) : "--");
     setText("#hostOs", host.os || "--");
     setText("#hostKernel", host.kernel || "--");
     const logicalCpus = Number(host.logicalCpus) || 0;
@@ -400,6 +426,15 @@
     setText("#heroGpus", `${gpus.length}`);
     setText("#heroGpuDetail", gpus.length ? gpuInventory(gpus) : "未检测到 GPU");
     setText("#heroNetwork", formatRate((net.rxBytesPerSecond || 0) + (net.txBytesPerSecond || 0)));
+    const powerReady = Boolean(power.available) && Number.isFinite(Number(power.watts));
+    setText("#heroPower", powerReady ? formatPower(power.watts) : "--");
+    setText("#heroPowerDetail", powerReady ? "整机功耗" : "IPMI 不可用");
+    const powerElement = $("#heroPower");
+    if (powerElement) {
+      powerElement.title = powerReady
+        ? `瞬时 ${formatPower(power.watts)} · 最小 ${formatPower(power.min)} · 最大 ${formatPower(power.max)} · 平均 ${formatPower(power.average)}`
+        : power.error || "未获取到 IPMI 功耗";
+    }
     setText("#heroTime", data.timestamp ? `${timeAgo(data.timestamp)}更新` : "等待遥测数据");
     setText("#sidebarHostname", hostname);
     setText("#sidebarKernel", host.kernel ? `内核 ${host.kernel}` : "内核 --");
@@ -407,6 +442,39 @@
   }
 
   /* -------------------------------------------------------------------- KPI */
+  function thermalLevel(value) {
+    const temperature = Number(value) || 0;
+    return temperature >= THERMAL_HOT_C ? "hot" : temperature >= THERMAL_WARN_C ? "warm" : "cool";
+  }
+
+  function hottestTemperature(data) {
+    const cpuPeak = Number((data.temperatures || {}).maxCpu) || 0;
+    const gpus = Array.isArray(data.gpus) ? data.gpus : [];
+    const gpuPeak = gpus.reduce(
+      (max, gpu) => Math.max(max, Number(gpu.temperature) || 0),
+      0
+    );
+    return Math.max(cpuPeak, gpuPeak);
+  }
+
+  function gpuTagText(localCount, remoteCount) {
+    if (localCount && remoteCount) return `${localCount} local + ${remoteCount} remote`;
+    if (localCount) return `${localCount} local`;
+    if (remoteCount) return `${remoteCount} remote`;
+    return "OFFLINE";
+  }
+
+  function onlineRemoteGpuCount(data) {
+    const servers =
+      data && data.remotes && Array.isArray(data.remotes.servers)
+        ? data.remotes.servers
+        : [];
+    return servers.reduce((total, server) => {
+      if (!server.online || !server.metrics) return total;
+      return total + (Array.isArray(server.metrics.gpus) ? server.metrics.gpus.length : 0);
+    }, 0);
+  }
+
   function renderKpis(data) {
     const cpu = data.cpu || {};
     const mem = data.memory || {};
@@ -478,18 +546,35 @@
     setText("#gpuMemory", gpuMemTotal ? `${formatBytes(gpuMemUsed)}` : "--");
     setText("#gpuTemp", gpuMax ? `${Math.round(gpuMax)}°C` : "--");
     setText("#gpuBandwidth", gpus.length ? `≈ ${formatBandwidth(gpuBandwidth)}` : "--");
-    setText("#gpuTag", gpus.length ? `${gpus.length} ONLINE` : "OFFLINE");
+    const remoteGpus = onlineRemoteGpuCount(data);
+    const gpuTag = $("#gpuTag");
+    setText("#gpuTag", gpuTagText(gpus.length, remoteGpus));
+    if (gpuTag) {
+      gpuTag.title = remoteGpus
+        ? `本机 ${gpus.length} 张 GPU，在线远端 ${remoteGpus} 张 GPU`
+        : `本机 ${gpus.length} 张 GPU，远端 GPU 不在线`;
+    }
 
     // Thermals
+    const tempTone = thermalLevel(hottest);
     setText("#tempValue", hottest ? Math.round(hottest) : "--");
     setRing("#tempRing", hottest);
     setText("#tempCpu", cpuMax ? `${cpuMax.toFixed(1)}°C` : "--");
     setText("#tempGpu", gpuMax ? `${gpuMax.toFixed(1)}°C` : "--");
-    setText("#tempMargin", hottest ? `${Math.max(0, 95 - hottest).toFixed(0)}°C` : "--");
+    setText("#tempMargin", hottest ? `${Math.max(0, THERMAL_SAFE_C - hottest).toFixed(0)}°C` : "--");
+    const tempRing = $("#tempRing");
+    const tempCard = tempRing && tempRing.closest(".metric-card");
+    if (tempCard) {
+      tempCard.classList.toggle("accent-green", tempTone === "cool");
+      tempCard.classList.toggle("accent-amber", tempTone === "warm");
+      tempCard.classList.toggle("accent-red", tempTone === "hot");
+    }
     const tempTag = $("#tempTag");
     if (tempTag) {
-      tempTag.textContent = hottest >= 90 ? "CRITICAL" : hottest >= 80 ? "WARM" : "NOMINAL";
-      tempTag.style.color = hottest >= 90 ? "var(--red)" : hottest >= 80 ? "var(--amber)" : "";
+      tempTag.textContent = hottest
+        ? tempTone === "hot" ? "CRITICAL" : tempTone === "warm" ? "WARM" : "NOMINAL"
+        : "--";
+      tempTag.style.color = "";
     }
   }
 
@@ -531,11 +616,35 @@
     const offlineCpus = Array.isArray(cpu.offlineCpus)
       ? cpu.offlineCpus.map((id) => Number(id)).filter(Number.isFinite)
       : [];
+    const smtEnabled =
+      typeof cpu.smtActive === "boolean"
+        ? cpu.smtActive
+        : (Number(cpu.onlineCpus) || cores.length) >
+          (Number(cpu.physicalCores) || new Set(cores.map((core) => `${core.socket}:${core.core}`)).size);
     const socketIds = [...new Set(cores.map((core) => core.socket))].sort((a, b) => a - b);
+    const groupsForSocket = (socketId) => {
+      const groups = new Map();
+      cores
+        .filter((core) => core.socket === socketId)
+        .forEach((core) => {
+          const key =
+            core.core !== null && core.core !== undefined && Number.isFinite(Number(core.core))
+              ? Number(core.core)
+              : core.id;
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(core);
+        });
+      return [...groups.values()]
+        .map((group) => group.sort((a, b) => a.id - b.id))
+        .sort((a, b) => a[0].id - b[0].id);
+    };
     const signature = `${socketIds
       .map((id) => {
         const socket = socketById.get(id) || {};
-        return `${id}:${cores.filter((core) => core.socket === id).length}:${socket.cores || 0}`;
+        const pairs = groupsForSocket(id)
+          .map((group) => group.map((core) => core.id).join("-"))
+          .join(",");
+        return `${id}:${pairs}:${socket.cores || 0}`;
       })
       .join("|")}|offline:${offlineCpus.join(",")}`;
 
@@ -561,6 +670,7 @@
               Number(socket.cores) || new Set(socketCores.map((core) => core.core)).size;
             const threads = Number(socket.threads) || socketCores.length;
             const ranges = formatCpuRanges(socketCores.map((core) => core.id));
+            const coreGroups = groupsForSocket(socketId);
             return `
               <div class="cpu-socket" data-socket="${socketId}">
                 <div class="socket-head">
@@ -572,11 +682,24 @@
                   <div class="socket-load" data-socket-load="${socketId}">0<small>%</small></div>
                 </div>
                 <div class="core-grid">
-                  ${socketCores
-                    .map(
-                      (core) =>
-                        `<div class="core-cell" data-core-id="${core.id}" title="CPU ${cpuNumber(core.id)} · 0%">${cpuNumber(core.id)}</div>`
-                    )
+                  ${coreGroups
+                    .map((group) => {
+                      const threadIds = group.map((core) => cpuNumber(core.id));
+                      const threadLabel = threadIds.join(" / ");
+                      const coreLabel = cpuNumber(group[0].core);
+                      const cells = group
+                        .map(
+                          (core) =>
+                            `<div class="core-cell" data-core-id="${core.id}" title="CPU ${cpuNumber(core.id)} · 0%">${cpuNumber(core.id)}</div>`
+                        )
+                        .join("");
+                      const singleThread = group.length === 1 && !smtEnabled;
+                      const filler =
+                        group.length < 2 && smtEnabled
+                          ? `<div class="core-cell core-cell-placeholder" title="该物理核心的另一个线程当前离线" aria-hidden="true"></div>`
+                          : "";
+                      return `<div class="phys-core${singleThread ? " is-single" : ""}" title="SOCKET ${cpuNumber(socketId)} · 物理核心 ${coreLabel} · 逻辑核心 ${threadLabel}" aria-label="物理核心 ${coreLabel}，逻辑核心 ${threadLabel}">${cells}${filler}</div>`;
+                    })
                     .join("")}
                 </div>
               </div>`;
@@ -690,12 +813,21 @@
     });
 
     const maxTemp = entries.reduce((max, entry) => Math.max(max, entry.value), 0);
+    const thermalTone = thermalLevel(maxTemp);
     const status = $("#thermalStatus");
     if (status) {
-      status.textContent = maxTemp >= 90 ? "高温告警" : maxTemp >= 80 ? "偏热" : "正常";
-      status.classList.toggle("status-chip-warning", maxTemp >= 80 && maxTemp < 90);
-      status.classList.toggle("status-chip-danger", maxTemp >= 90);
-      status.classList.toggle("status-chip-green", maxTemp < 80);
+      status.textContent = maxTemp
+        ? thermalTone === "hot" ? "高温告警" : thermalTone === "warm" ? "偏热" : "正常"
+        : "监测中";
+      status.classList.toggle("status-chip-warning", thermalTone === "warm");
+      status.classList.toggle("status-chip-danger", thermalTone === "hot");
+      status.classList.toggle("status-chip-green", thermalTone === "cool" && maxTemp > 0);
+    }
+    const thermalPanel = $(".thermal-panel");
+    if (thermalPanel) {
+      thermalPanel.classList.toggle("is-cool", thermalTone === "cool");
+      thermalPanel.classList.toggle("is-warm", thermalTone === "warm");
+      thermalPanel.classList.toggle("is-hot", thermalTone === "hot");
     }
     setText("#thermalMax", maxTemp ? maxTemp.toFixed(0) : "--");
     const thermalBar = $("#thermalBar");
@@ -709,7 +841,7 @@
     }
     list.innerHTML = entries
       .map((entry) => {
-        const tone = entry.value >= 90 ? "is-hot" : entry.value >= 80 ? "is-warm" : "is-cool";
+        const tone = `is-${thermalLevel(entry.value)}`;
         const icon = entry.kind === "disk" ? "i-disk" : entry.kind === "gpu" ? "i-gpu" : "i-thermometer";
         return `
           <div class="temp-row ${tone} temp-row-${entry.kind}">
@@ -754,8 +886,63 @@
       return;
     }
 
-    grid.innerHTML = gpus
-      .map((gpu) => {
+    grid.innerHTML = gpus.map((gpu) => gpuCard(gpu)).join("");
+  }
+
+  const GPU_SPECS = [
+    { pattern: /RTX\s*5090\s*D\s*V2/i, busWidth: 384, maxMemoryClock: 14000, peakBandwidth: 1344e9 },
+    { pattern: /RTX\s*5090/i, busWidth: 512, maxMemoryClock: 14000, peakBandwidth: 1792e9 },
+    { pattern: /RTX\s*5080/i, busWidth: 256, maxMemoryClock: 15000, peakBandwidth: 960e9 },
+    { pattern: /RTX\s*5070\s*Ti/i, busWidth: 256, maxMemoryClock: 14000, peakBandwidth: 896e9 },
+    { pattern: /RTX\s*5070/i, busWidth: 192, maxMemoryClock: 14000, peakBandwidth: 672e9 },
+    { pattern: /RTX\s*5060\s*Ti/i, busWidth: 128, maxMemoryClock: 14000, peakBandwidth: 448e9 },
+    { pattern: /RTX\s*5060/i, busWidth: 128, maxMemoryClock: 14000, peakBandwidth: 448e9 },
+    { pattern: /RTX\s*4090/i, busWidth: 384, maxMemoryClock: 10500, peakBandwidth: 1008e9 },
+    { pattern: /RTX\s*4080/i, busWidth: 256, maxMemoryClock: 11200, peakBandwidth: 716.8e9 },
+  ];
+
+  function gpuSpec(name) {
+    const text = String(name || "");
+    return GPU_SPECS.find((spec) => spec.pattern.test(text)) || null;
+  }
+
+  function enrichGpuSpec(gpu) {
+    const spec = gpuSpec(gpu.name);
+    if (!spec) return gpu;
+    const memoryBandwidth = Number(gpu.memoryBandwidth) || spec.peakBandwidth;
+    const currentClock = Number(gpu.memoryClock);
+    const memoryClockMax =
+      gpu.memoryClockMax != null
+        ? gpu.memoryClockMax
+        : Number.isFinite(currentClock) && spec.maxMemoryClock != null && spec.maxMemoryClock < currentClock
+          ? currentClock
+          : spec.maxMemoryClock;
+    const busWidth = gpu.memoryBusWidth != null ? gpu.memoryBusWidth : spec.busWidth;
+    let estimated = gpu.memoryBandwidthEstimated;
+    if (
+      estimated == null &&
+      gpu.memoryUtilization != null &&
+      Number.isFinite(Number(gpu.memoryUtilization))
+    ) {
+      estimated = Math.round((memoryBandwidth * Number(gpu.memoryUtilization)) / 100);
+    }
+    return {
+      ...gpu,
+      memoryBandwidth,
+      memoryClockMax,
+      memoryBusWidth: busWidth,
+      memoryBandwidthEstimated: estimated,
+    };
+  }
+
+  function gpuCard(rawGpu, options = {}) {
+    const remote = !!options.remote;
+    const hasMemoryFields =
+      rawGpu != null &&
+      ("memoryUtilization" in rawGpu ||
+        "memoryBandwidth" in rawGpu ||
+        "memoryClockMax" in rawGpu);
+    const gpu = enrichGpuSpec(rawGpu);
         const utilization = Math.max(0, Math.min(100, Number(gpu.utilization) || 0));
         const memoryUtilization =
           gpu.memoryUtilization != null && Number.isFinite(Number(gpu.memoryUtilization))
@@ -764,40 +951,54 @@
         const memoryClock = gpu.memoryClock != null ? formatNumber(gpu.memoryClock) : "--";
         const memoryClockMax =
           gpu.memoryClockMax != null ? formatNumber(gpu.memoryClockMax) : "";
+        const memoryClockLabel =
+          memoryClockMax && Number(gpu.memoryClockMax) !== Number(gpu.memoryClock)
+            ? `${memoryClock} / ${memoryClockMax}`
+            : memoryClock;
         const memoryBandwidth = Number(gpu.memoryBandwidth) || 0;
         const memoryBandwidthEstimated = Number(gpu.memoryBandwidthEstimated);
         const hasMemoryEstimate =
           gpu.memoryBandwidthEstimated != null && Number.isFinite(memoryBandwidthEstimated);
+        const missingActivityHint =
+          memoryUtilization == null && remote
+            ? !hasMemoryFields
+              ? "远端代理版本较旧，未上报显存控制器活动率；升级 remote_agent.py 后可显示。"
+              : "当前驱动未提供显存控制器活动率。"
+            : "";
         const bandwidthTitle = [
           "实时带宽为估算值：理论峰值 × 显存控制器活动率。",
           memoryBandwidth ? `理论峰值 ${formatBandwidth(memoryBandwidth)}` : "",
           gpu.memoryBusWidth ? `${gpu.memoryBusWidth}-bit 位宽` : "",
           memoryUtilization != null ? `控制器活动 ${memoryUtilization.toFixed(0)}%` : "",
+          missingActivityHint,
         ]
           .filter(Boolean)
           .join(" · ");
-        const processes = Array.isArray(gpu.processes) ? gpu.processes : [];
-        const procMarkup = processes.length
-          ? processes
-              .slice(0, 5)
-              .map(
-                (proc) => `
+        const hasProcesses = Array.isArray(gpu.processes);
+        const processes = hasProcesses ? gpu.processes : [];
+        const procMarkup = !hasProcesses
+          ? ""
+          : processes.length
+            ? processes
+                .slice(0, 5)
+                .map(
+                  (proc) => `
                   <span class="gpu-process" title="${escapeHtml(proc.user + " · PID " + proc.pid + " · " + proc.command)}">
                     <b>${escapeHtml(proc.name || "process")}</b>
                     <span>${formatBytes(proc.memory)}</span>
                   </span>`
-              )
-              .join("")
-          : `<div class="gpu-idle"><span class="user-status-dot"></span>当前无计算任务</div>`;
+                )
+                .join("")
+            : `<div class="gpu-idle"><span class="user-status-dot"></span>当前无计算任务</div>`;
         return `
-          <article class="gpu-card">
+          <article class="gpu-card${remote ? " is-remote" : ""}">
             <div class="gpu-head">
               <div class="gpu-index">GPU ${Number(gpu.index)}</div>
               <div class="gpu-name">
                 <h3 title="${escapeHtml(gpu.name)}">${escapeHtml(shortGpuName(gpu.name))}</h3>
                 <span>${escapeHtml(String(gpu.uuid || "").slice(0, 13))}</span>
               </div>
-              <span class="gpu-badge">${processes.length ? "RUNNING" : "READY"}</span>
+              <span class="gpu-badge">${processes.length || utilization >= 5 ? "RUNNING" : "READY"}</span>
             </div>
             <div class="gpu-body">
               <div class="gpu-ring-wrap">
@@ -830,15 +1031,20 @@
               </div>
               <div class="gpu-bandwidth-track"><i style="width:${memoryUtilization != null ? memoryUtilization.toFixed(1) : 0}%"></i></div>
               <div class="gpu-bandwidth-meta">
-                <span>频率 <b>${memoryClock}${memoryClockMax ? ` / ${memoryClockMax}` : ""} MHz</b></span>
+                <span>频率 <b>${memoryClockLabel} MHz</b></span>
                 <span>占用 <b>${memoryUtilization != null ? `${memoryUtilization.toFixed(0)}%` : "--"}</b></span>
                 <span>峰值 <b>${memoryBandwidth ? formatBandwidth(memoryBandwidth) : "--"}</b></span>
               </div>
             </div>
-            <div class="gpu-processes">${procMarkup}</div>
+            ${hasProcesses ? `<div class="gpu-processes">${procMarkup}</div>` : ""}
           </article>`;
-      })
-      .join("");
+  }
+
+  function shortCpuName(name) {
+    return String(name || "CPU")
+      .replace(/\s+\d+-Core Processor$/i, "")
+      .replace(/\s+Processor$/i, "")
+      .trim();
   }
 
   function shortGpuName(name) {
@@ -986,7 +1192,7 @@
     const jobs = remote ? remoteJobStats(options.jobs) : null;
     const footerLeft = remote
       ? jobs && jobs.total
-        ? `任务 ${jobs.done}/${jobs.total} · ${jobs.running} 运行中`
+        ? `完成 ${jobs.done}/${jobs.total} · 运行 ${jobs.running}${jobs.pending ? ` · 排队 ${jobs.pending}` : ""}${jobs.failed ? ` · 失败 ${jobs.failed}` : ""}`
         : "远端空闲"
       : `${formatNumber(info.processCount)} 进程 · 运行 ${formatUptime(info.uptime)}`;
     const footerRight = remote
@@ -1017,6 +1223,57 @@
       </article>`;
   }
 
+  function renderOverviewRemoteGpus(servers) {
+    const list = $("#gpuRemoteList");
+    if (!list) return;
+    const sections = [];
+    let remoteTotal = 0;
+    (servers || []).forEach((server) => {
+      const gpus = Array.isArray(server.metrics && server.metrics.gpus)
+        ? server.metrics.gpus.map(normalizeRemoteGpu).filter(Boolean)
+        : [];
+      if (!gpus.length) return;
+      remoteTotal += gpus.length;
+      const latency =
+        server.latencyMs != null ? `延迟 ${Math.round(Number(server.latencyMs))} ms` : "延迟 --";
+      const version = server.metrics && server.metrics.version ? String(server.metrics.version) : "";
+      const legacyTelemetry = gpus.some(
+        (gpu) =>
+          !("memoryUtilization" in gpu) &&
+          !("memoryBandwidth" in gpu) &&
+          !("memoryClockMax" in gpu)
+      );
+      const agentMeta = version
+        ? legacyTelemetry
+          ? `<span class="gpu-remote-warn" title="升级 remote_agent.py 到 v1.2 或更高版本后可显示实时显存带宽与控制器占用">代理 v${escapeHtml(version)} · 待升级</span>`
+          : `<span>代理 v${escapeHtml(version)}</span>`
+        : "";
+      sections.push(`
+        <section class="gpu-remote-node">
+          <header class="gpu-remote-node-head">
+            <span class="node-status-dot is-online"></span>
+            <div class="gpu-remote-node-copy">
+              <strong>${escapeHtml(server.label)}</strong>
+              <span class="mono">${escapeHtml(server.url)}</span>
+            </div>
+            <div class="gpu-remote-node-meta">
+              <span>${gpus.length} 张 GPU</span>
+              <span>${latency}</span>
+              ${agentMeta}
+            </div>
+          </header>
+          <div class="gpu-grid">${gpus.map((gpu) => gpuCard(gpu, { remote: true, agentVersion: version })).join("")}</div>
+        </section>`);
+    });
+    list.innerHTML = sections.join("");
+    const status = $("#gpuStatusChip");
+    const localCount = document.querySelectorAll("#gpuGrid .gpu-card").length;
+    if (status && localCount + remoteTotal) {
+      status.className = "status-chip status-chip-green";
+      status.innerHTML = `<span class="status-dot"></span>${localCount} 本机${remoteTotal ? ` + ${remoteTotal} 远端` : ""}`;
+    }
+  }
+
   function renderCluster(data) {
     const grid = $("#clusterGrid");
     if (!grid || !data) return;
@@ -1025,6 +1282,7 @@
     const onlineRemotes = remotes.filter((server) => server.online && server.metrics);
     const localLabel = data.nodeLabel || state.nodeLabel || "服务器1";
     state.nodeLabel = localLabel;
+    renderOverviewRemoteGpus(onlineRemotes);
     const cards = [clusterCard(localLabel, "本机", data)];
     onlineRemotes.forEach((server) => {
       cards.push(
@@ -1108,6 +1366,14 @@
       if (!state.computePending) toggle.checked = !!snapshot.enabled;
       toggle.disabled = !servers.length;
     }
+    const netWaitInput = $("#remoteNetWait");
+    if (netWaitInput) {
+      netWaitInput.disabled = !isAdminSession() || state.netWaitPending;
+      if (!state.netWaitPending && document.activeElement !== netWaitInput) {
+        const minutes = Number(snapshot.netWaitMinutes);
+        netWaitInput.value = Number.isFinite(minutes) ? String(minutes) : "5";
+      }
+    }
 
     const list = $("#remoteList");
     if (!list) return;
@@ -1121,6 +1387,32 @@
       return;
     }
     list.innerHTML = servers.map(remoteRow).join("");
+  }
+
+  function normalizeRemoteGpu(gpu) {
+    if (!gpu || typeof gpu !== "object") return null;
+    const used = Number(gpu.memoryUsed);
+    const total = Number(gpu.memoryTotal);
+    const legacyMb = Number.isFinite(total) && total > 0 && total < 1024 * 1024;
+    const scale = legacyMb ? 1024 * 1024 : 1;
+    const memoryUsed = Number.isFinite(used) ? used * scale : null;
+    const memoryTotal = Number.isFinite(total) ? total * scale : null;
+    const rawPercent = Number(gpu.memoryPercent);
+    const memoryPercent =
+      gpu.memoryPercent != null && Number.isFinite(rawPercent)
+        ? rawPercent
+        : memoryUsed != null && memoryTotal
+          ? (memoryUsed * 100) / memoryTotal
+          : null;
+    return {
+      ...gpu,
+      memoryUsed,
+      memoryTotal,
+      memoryPercent,
+      clock: gpu.clock != null ? gpu.clock : gpu.clockGraphics,
+      memoryClock: gpu.memoryClock != null ? gpu.memoryClock : gpu.clockMemory,
+      processes: Array.isArray(gpu.processes) ? gpu.processes : undefined,
+    };
   }
 
   function remoteRow(server) {
@@ -1138,7 +1430,7 @@
       ? `<div><span>CPU</span><strong>${Math.round(info.cpuPercent)}%</strong></div>
          <div><span>内存</span><strong>${Math.round(info.memPercent)}%</strong></div>
          <div><span>GPU</span><strong>${info.gpuCount ? `${info.gpuCount} × ${escapeHtml(info.gpuNames[0] || "GPU")}` : "无"}</strong></div>
-         <div><span>任务</span><strong>${jobs.total ? `${jobs.done}/${jobs.total}` : "空闲"}</strong></div>`
+         <div><span>任务</span><strong title="${jobs.total ? `完成 ${jobs.done}/${jobs.total} · 运行 ${jobs.running} · 排队 ${jobs.pending} · 失败 ${jobs.failed}` : "远端空闲"}">${jobs.total ? `完成 ${jobs.done}/${jobs.total}` : "空闲"}</strong></div>`
       : `<div class="remote-row-offline-note">${escapeHtml(server.error || "节点不可达，未显示实时数据")}</div>`;
     return `
       <article class="remote-row ${online ? "is-online" : "is-offline"} ${enabled ? "" : "is-disabled"}">
@@ -1166,8 +1458,9 @@
         </div>
         <div class="remote-row-foot">
           <span>并发 ${Number(server.slots) || 1}</span>
+          <span>${online ? `代理 v${escapeHtml(server.metrics.version || "未知")}` : `配置于 ${formatDateTime(server.createdAt)}`}</span>
           <span>${online ? `延迟 ${server.latencyMs != null ? `${Math.round(Number(server.latencyMs))} ms` : "--"}` : escapeHtml(server.error || "无实时数据")}</span>
-          <span>${online ? `最近响应 ${server.lastSeen ? timeAgo(server.lastSeen) : "刚刚"}` : `配置于 ${formatDateTime(server.createdAt)}`}</span>
+          ${online ? `<span>最近响应 ${server.lastSeen ? timeAgo(server.lastSeen) : "刚刚"}</span>` : ""}
         </div>
       </article>`;
   }
@@ -1228,6 +1521,39 @@
     }
   }
 
+  async function setRemoteNetWait() {
+    if (!requireAdmin()) return;
+    if (state.netWaitPending) return;
+    const input = $("#remoteNetWait");
+    if (!input) return;
+    const raw = String(input.value || "").trim();
+    const minutes = Number(raw);
+    if (!raw || !Number.isFinite(minutes) || minutes < 0 || minutes > 1440) {
+      showToast("保存失败", "离线等待需为 0-1440 分钟", "error");
+      return;
+    }
+    state.netWaitPending = true;
+    input.disabled = true;
+    const button = $("#remoteNetWaitSave");
+    if (button) button.disabled = true;
+    try {
+      const result = await api("/api/remotes/net-delay", {
+        method: "POST",
+        body: { minutes },
+      });
+      if (!state.remotes) state.remotes = {};
+      state.remotes.netWaitMinutes = result.netWaitMinutes;
+      input.value = String(result.netWaitMinutes);
+      showToast("已保存", result.message || `离线接管等待 ${result.netWaitMinutes} 分钟`, "success");
+    } catch (error) {
+      showToast("保存失败", error.message, "error");
+    } finally {
+      state.netWaitPending = false;
+      input.disabled = !isAdminSession();
+      if (button) button.disabled = false;
+    }
+  }
+
   function generateRemoteToken() {
     const bytes = new Uint8Array(24);
     crypto.getRandomValues(bytes);
@@ -1253,7 +1579,7 @@
       : "至少 16 位，与 B 端 --token 一致";
     $("#remoteTokenHint").textContent = server
       ? "留空保留原令牌；填写新值会覆盖服务器端保存的令牌。"
-      : "令牌仅写入服务器端的 data/remotes.json，不会回显到浏览器。";
+      : "令牌仅写入服务器端的 /etc/nexus/remotes.json，不会回显到浏览器。";
     $("#remoteFormError").hidden = true;
     $("#remoteTestResult").hidden = true;
     $("#remoteTestResult").className = "remote-test-result";
@@ -2310,6 +2636,12 @@
       </div>`;
     $("#deleteAccountNote").textContent =
       "该用户的私有组会一并清理；共享用户组和其他用户的数据不会删除。";
+    const forceRow = $("#deleteForceRow");
+    if (forceRow) {
+      forceRow.hidden = false;
+      const checkbox = $("#deleteForceCheckbox");
+      if (checkbox) checkbox.checked = false;
+    }
     $("#deleteAccountError").hidden = true;
     openModal("deleteAccountModal");
   }
@@ -2333,6 +2665,8 @@
       </div>`;
     $("#deleteAccountNote").textContent =
       "只允许删除没有成员的非系统用户组；默认共享组不可删除。";
+    const forceRow = $("#deleteForceRow");
+    if (forceRow) forceRow.hidden = true;
     $("#deleteAccountError").hidden = true;
     openModal("deleteAccountModal");
   }
@@ -2409,15 +2743,21 @@
     button.innerHTML = `<span class="spinner"></span>正在删除...`;
     try {
       const isUser = target.type === "user";
+      const forceBox = $("#deleteForceCheckbox");
+      const force = isUser && Boolean(forceBox && forceBox.checked);
       const result = await api(isUser ? "/api/users/delete" : "/api/groups/delete", {
         method: "POST",
-        body: isUser ? { username: target.name } : { name: target.name },
+        body: isUser ? { username: target.name, force } : { name: target.name },
       });
       closeModal("deleteAccountModal");
       state.deleteTarget = null;
+      const terminated = result.deleted ? result.deleted.terminatedProcesses || 0 : 0;
+      const deletedMessage = `${target.name} 已删除${
+        terminated ? `，已终止 ${terminated} 个进程` : ""
+      }`;
       showToast(
         result.partial ? "删除完成（含警告）" : "删除成功",
-        result.partial ? (result.warnings || []).join("；") : `${target.name} 已删除`,
+        result.partial ? (result.warnings || []).join("；") : deletedMessage,
         result.partial ? "warning" : "success",
         result.partial ? 6500 : 4000
       );
@@ -2671,10 +3011,11 @@
   function drawCharts() {
     const history = state.history || [];
     const palette = SPARK_COLORS[currentTheme()];
+    const tempTone = thermalLevel(hottestTemperature(state.metrics || {}));
     drawSpark("cpuSpark", history.map((item) => Number(item.cpu)), palette.cpu);
     drawSpark("memSpark", history.map((item) => Number(item.memory)), palette.mem);
     drawSpark("gpuSpark", history.map((item) => Number(item.gpu)), palette.gpu);
-    drawSpark("tempSpark", history.map((item) => Number(item.cpuTemp)), palette.temp);
+    drawSpark("tempSpark", history.map((item) => Number(item.cpuTemp)), palette.temp[tempTone] || palette.temp.cool);
     drawNetworkChart(history);
   }
 
@@ -3059,6 +3400,13 @@
     $("#remoteComputeSwitch").addEventListener("change", (event) => {
       setRemoteCompute(event.target.checked);
     });
+    $("#remoteNetWaitSave").addEventListener("click", setRemoteNetWait);
+    $("#remoteNetWait").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        setRemoteNetWait();
+      }
+    });
     $("#confirmRemoteDeleteBtn").addEventListener("click", submitRemoteDelete);
     $("#remoteList").addEventListener("click", (event) => {
       const testButton = event.target.closest("[data-remote-test]");
@@ -3222,6 +3570,13 @@
     if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GiB/s`;
     if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MiB/s`;
     return `${(bytes / 1024).toFixed(1)} KiB/s`;
+  }
+
+  function formatPower(value) {
+    const watts = Number(value);
+    if (!Number.isFinite(watts) || watts < 0) return "--";
+    if (watts >= 1000) return `${(watts / 1000).toFixed(2)} kW`;
+    return `${Math.round(watts)} W`;
   }
 
   function formatBandwidth(value) {

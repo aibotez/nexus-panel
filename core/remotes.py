@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+DEFAULT_NET_WAIT_MINUTES = 5.0
+MAX_NET_WAIT_MINUTES = 1440.0
 
 
 class RemoteError(ValueError):
@@ -120,6 +122,7 @@ class RemoteStore:
         self._lock = threading.RLock()
         self._enabled = False
         self._servers: list[dict] = []
+        self._net_wait_minutes = DEFAULT_NET_WAIT_MINUTES
         self._load()
 
     def _load(self) -> None:
@@ -133,6 +136,11 @@ class RemoteStore:
                 payload = {}
         enabled = payload.get("compute_enabled")
         self._enabled = enabled if isinstance(enabled, bool) else False
+        try:
+            net_wait = float(payload.get("net_wait_minutes", DEFAULT_NET_WAIT_MINUTES))
+        except (TypeError, ValueError):
+            net_wait = DEFAULT_NET_WAIT_MINUTES
+        self._net_wait_minutes = max(0.0, min(MAX_NET_WAIT_MINUTES, net_wait))
         servers = payload.get("servers")
         if not isinstance(servers, list):
             servers = []
@@ -165,6 +173,7 @@ class RemoteStore:
             existing = None
         payload = {
             "compute_enabled": self._enabled,
+            "net_wait_minutes": self._net_wait_minutes,
             "servers": self._servers,
         }
         temporary = target.with_name(target.name + ".tmp")
@@ -179,7 +188,7 @@ class RemoteStore:
             except OSError:
                 pass
         else:
-            os.chmod(temporary, 0o600)
+            os.chmod(temporary, 0o644)
             try:
                 parent = target.parent.stat()
                 os.chown(temporary, parent.st_uid, parent.st_gid)
@@ -197,6 +206,21 @@ class RemoteStore:
             self._enabled = bool(enabled)
             self._save()
             return self._enabled
+
+    @property
+    def net_wait_minutes(self) -> float:
+        with self._lock:
+            return self._net_wait_minutes
+
+    def set_net_wait_minutes(self, minutes: object) -> float:
+        try:
+            parsed = float(minutes)
+        except (TypeError, ValueError) as exc:
+            raise RemoteError("离线接管等待必须是数字") from exc
+        with self._lock:
+            self._net_wait_minutes = max(0.0, min(MAX_NET_WAIT_MINUTES, parsed))
+            self._save()
+            return self._net_wait_minutes
 
     def servers(self) -> list[dict]:
         with self._lock:
@@ -377,6 +401,7 @@ class RemoteMonitor:
             statuses = {key: dict(value) for key, value in self._status.items()}
         payload = {
             "enabled": self.store.compute_enabled,
+            "netWaitMinutes": self.store.net_wait_minutes,
             "servers": [],
         }
         for entry in servers:

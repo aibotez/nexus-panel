@@ -15,14 +15,37 @@ Usage example (adapt --input-file / --outputs / --command to your solver):
         --input-file input.dat \
         --values 6,8,10,12 \
         --outputs "result.dat,post/*.txt" \
-        --command "mpirun -np 2 ffw2d-antlength" \
-        --local-slots 2
+        --command "mpirun -np 2 ffw2d" \
+        --local-slots 0
 
-The remote/fleet configuration is read from the NEXUS panel:
-    /root/web_maner/data/remotes.json
-Only nodes with enabled=true participate, and only when the panel's global
-"远端计算参与" switch (compute_enabled) is on. If the switch is off, or no node
-is reachable, every case runs on this machine.
+The remote/fleet configuration is read by default from the shared,
+world-readable NEXUS panel file:
+    /etc/nexus/remotes.json
+(override with --config). Only nodes with enabled=true participate, and only
+when the panel's global "远端计算参与" switch (compute_enabled) is on. If the
+switch is off, or no node is reachable, every case runs on this machine.
+
+Local/remote placement
+----------------------
+--local-slots controls where cases run:
+    omitted   local joins the pool (1 concurrent case by default) plus all
+              enabled nodes; cases are split evenly by node count
+    N > 0     local joins with N concurrent cases plus all enabled nodes;
+              cases are split by concurrency weight
+    0         no initial local share; every case goes to the remote nodes
+    -1        all cases run locally (same as --local-only)
+
+If every remote is unavailable, the local node takes over after the network
+wait described below.
+
+Offline takeover wait
+---------------------
+When the local share finishes (or immediately when --local-slots=0), an
+offline node gets a grace period to come back before its unfinished cases are
+run locally. The default comes from the panel setting net_wait_minutes in
+/etc/nexus/remotes.json. Use --netdelay MINUTES to override it for one run;
+0 takes over immediately. A node that returns during the wait is polled and
+submitted as usual.
 
 Parameter handling
 ------------------
@@ -46,6 +69,20 @@ overwrite each other:
 
     <workdir>/cases/case-0000/...
     <workdir>/cases/case-0001/...
+
+Remote upload selection
+-----------------------
+By default every file in --template is uploaded to each remote node. Use
+--send-file PATTERN (repeatable or comma-separated) to upload only matching
+files; patterns are relative to --template and may be a file, directory or
+glob. The input deck is always added automatically. Filtering only affects
+remote uploads; local cases still use the complete template.
+
+Runtime stats
+-------------
+summary.json and coordinator.log record each case's start/finish timestamps and
+duration, aggregate time per server (local plus each remote), and the total wall
+time of the whole run.
 
 Long-running interruptions are handled: SIGINT/SIGTERM terminates local
 processes and asks remote agents to stop their remaining cases.
@@ -76,7 +113,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-DEFAULT_CONFIG = Path("/root/web_maner/data/remotes.json")
+DEFAULT_CONFIG = Path("/etc/nexus/remotes.json")
+DEFAULT_LOCAL_WORKERS = 1
+DEFAULT_NET_WAIT_MINUTES = 5.0
+MAX_NET_WAIT_MINUTES = 1440.0
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 TERMINAL_JOB_STATES = {"completed", "partial", "canceled", "interrupted"}
 CASE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
@@ -124,6 +164,7 @@ class RemoteRuntime:
     perm_failed: bool = False
     retry_only: bool = False
     job_suffix: str = ""
+    rescue_wait_until: float = 0.0
 
     @property
     def label(self) -> str:
@@ -139,6 +180,8 @@ class Case:
     origin: str = "pending"
     error: Optional[str] = None
     duration: float = 0.0
+    started_at: float = 0.0
+    finished_at: float = 0.0
     process: Optional[subprocess.Popen] = field(default=None, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     adopting: bool = False
@@ -246,9 +289,9 @@ class AgentClient:
             raise AgentOffline(f"下载输出失败：{exc}") from exc
 
 
-def load_remotes(path: Path) -> tuple[bool, list[RemoteSpec]]:
+def load_remotes(path: Path) -> tuple[bool, list[RemoteSpec], float]:
     if not path.exists():
-        return False, []
+        return False, [], DEFAULT_NET_WAIT_MINUTES
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -256,6 +299,13 @@ def load_remotes(path: Path) -> tuple[bool, list[RemoteSpec]]:
     if not isinstance(payload, dict):
         raise CoordinatorError(f"远端配置格式无效：{path}")
     enabled = payload.get("compute_enabled") is True
+    try:
+        net_wait_minutes = float(
+            payload.get("net_wait_minutes", DEFAULT_NET_WAIT_MINUTES)
+        )
+    except (TypeError, ValueError):
+        net_wait_minutes = DEFAULT_NET_WAIT_MINUTES
+    net_wait_minutes = max(0.0, min(MAX_NET_WAIT_MINUTES, net_wait_minutes))
     servers: list[RemoteSpec] = []
     for entry in payload.get("servers") or []:
         if not isinstance(entry, dict) or not entry.get("enabled", True):
@@ -277,7 +327,7 @@ def load_remotes(path: Path) -> tuple[bool, list[RemoteSpec]]:
                 slots=slots,
             )
         )
-    return enabled, servers
+    return enabled, servers, net_wait_minutes
 
 
 # ---------------------------------------------------------------- params/cases
@@ -297,7 +347,12 @@ def parse_values(raw_values: str, values_file: Optional[Path]) -> list[str]:
         raise CoordinatorError("没有可运行的参数值，请使用 --values 或 --values-file")
     values: list[str] = []
     for token in tokens:
-        values.extend(_expand_token(token))
+        expanded = _expand_token(token)
+        if not expanded:
+            raise CoordinatorError(
+                f"参数范围没有取值：{token}（格式为 起点:步长:终点，方向要一致）"
+            )
+        values.extend(expanded)
     return values
 
 
@@ -312,8 +367,13 @@ def _expand_token(token: str) -> list[str]:
         integers = all(part.strip().lstrip("+-").isdigit() for part in parts)
     except ValueError:
         return [token]
-    start, stop = numbers[0], numbers[1]
-    step = numbers[2] if len(numbers) == 3 else (1 if stop >= start else -1)
+    start = numbers[0]
+    if len(numbers) == 2:
+        stop = numbers[1]
+        step = 1 if stop >= start else -1
+    else:
+        step = numbers[1]
+        stop = numbers[2]
     if step == 0:
         raise CoordinatorError(f"参数范围步长不能为 0：{token}")
     if (stop - start) * step < 0:
@@ -408,12 +468,32 @@ def outputs_present(case_dir: Path, patterns: list[str]) -> bool:
     return bool(output_files(case_dir, patterns))
 
 
-def safe_patterns(patterns: list[str]) -> list[str]:
+def safe_patterns(patterns: list[str], label: str = "输出") -> list[str]:
     for pattern in patterns:
         path = Path(pattern)
         if path.is_absolute() or ".." in path.parts:
-            raise CoordinatorError(f"输出模式必须是相对路径：{pattern}")
+            raise CoordinatorError(f"{label}模式必须是相对路径：{pattern}")
     return patterns
+
+
+def format_duration(seconds: float) -> str:
+    seconds = max(0.0, float(seconds))
+    if seconds < 10:
+        return f"{seconds:.1f}s"
+    total = int(round(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m {secs:02d}s"
+    if minutes:
+        return f"{minutes}m {secs:02d}s"
+    return f"{secs}s"
+
+
+def format_time(value: float) -> Optional[str]:
+    if not value:
+        return None
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(value))
 
 
 # -------------------------------------------------------------------- logging
@@ -456,6 +536,21 @@ class RunLog:
 class Coordinator:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
+        raw_local_slots = args.local_slots
+        if raw_local_slots is not None and raw_local_slots < -1:
+            raise CoordinatorError("--local-slots 只能是 -1、0 或正整数")
+        if raw_local_slots in (None, -1):
+            local_slots = DEFAULT_LOCAL_WORKERS
+        else:
+            local_slots = int(raw_local_slots)
+        self.local_only = bool(args.local_only) or raw_local_slots == -1
+        self.local_workers = local_slots if local_slots > 0 else DEFAULT_LOCAL_WORKERS
+        # local_weight=0 keeps the local node out of the initial allocation;
+        # it can still take over failed remote cases with local_workers threads.
+        self.local_weight = 0 if local_slots == 0 and not self.local_only else self.local_workers
+        # Omitted --local-slots means an even split across nodes, not by slots.
+        self.equal_split = raw_local_slots is None and not self.local_only
+        self.net_wait_seconds = 0.0
         self.workdir = Path(args.workdir).resolve()
         self.log = RunLog()
         self.cases: list[Case] = []
@@ -486,6 +581,18 @@ class Coordinator:
         self.template_root = Path(args.template).resolve()
         self.template_files: dict[str, bytes] = {}
         self.template_modes: dict[str, int] = {}
+        self.send_patterns = safe_patterns(
+            [
+                part.strip()
+                for entry in (args.send_file or [])
+                for part in str(entry).split(",")
+                if part.strip()
+            ],
+            "发送文件",
+        )
+        self.send_files: dict[str, bytes] = {}
+        self.run_started = 0.0
+        self.run_finished = 0.0
         self.base64_cache: dict[str, str] = {}
         self.input_relative = Path(args.input_file).as_posix() if args.input_file else ""
         self.input_encoding = "utf-8"
@@ -513,6 +620,7 @@ class Coordinator:
                 self.input_text = raw.decode("latin-1")
             # Fail fast when the parameter key is absent.
             update_parameter_text(self.input_text, self.args.key, "0")
+        self.select_send_files()
 
         values = parse_values(self.args.values, Path(self.args.values_file) if self.args.values_file else None)
         for index, value in enumerate(values):
@@ -534,10 +642,48 @@ class Coordinator:
             f"准备完成：{len(self.cases)} 个用例，模板 {self.template_root}，输出 {self.outputs}"
         )
 
+    def select_send_files(self) -> None:
+        if not self.send_patterns:
+            self.send_files = dict(self.template_files)
+            self.log.write(f"发送到远端：模板全部 {len(self.send_files)} 个文件")
+            return
+        selected: dict[str, bytes] = {}
+        missing: list[str] = []
+        for raw_pattern in self.send_patterns:
+            pattern = raw_pattern[2:] if raw_pattern.startswith("./") else raw_pattern
+            pattern = pattern.rstrip("/")
+            matched = False
+            for relative, content in self.template_files.items():
+                if relative == pattern or relative.startswith(pattern + "/") or fnmatch.fnmatch(relative, pattern):
+                    selected[relative] = content
+                    matched = True
+            if not matched:
+                missing.append(raw_pattern)
+        if missing:
+            raise CoordinatorError("--send-file 未匹配到模板文件：" + ", ".join(missing))
+        if self.input_relative and self.input_relative not in selected:
+            selected[self.input_relative] = self.template_files[self.input_relative]
+            self.log.write(f"--send-file 未包含输入文件，已自动加入：{self.input_relative}")
+        total = sum(len(content) for content in selected.values())
+        self.send_files = selected
+        self.log.write(
+            f"发送到远端：筛选出 {len(selected)}/{len(self.template_files)} 个文件"
+            f"（{total / 1024 / 1024:.2f} MB）；本机用例仍使用完整模板"
+        )
+
     def load_remote_state(self) -> None:
-        enabled, specs = load_remotes(Path(self.args.config))
-        if self.args.local_only or not enabled:
-            reason = "--local-only" if self.args.local_only else "远端计算开关已关闭"
+        enabled, specs, config_wait = load_remotes(Path(self.args.config))
+        override = getattr(self.args, "netdelay", None)
+        minutes = config_wait if override is None else max(0.0, float(override))
+        self.net_wait_seconds = minutes * 60.0
+        if override is None:
+            self.log.write(
+                f"离线接管等待 {minutes:g} 分钟（来自 {self.args.config} 的 net_wait_minutes）"
+            )
+        else:
+            self.log.write(f"离线接管等待 {minutes:g} 分钟（命令行 --netdelay 覆盖配置）")
+        if self.local_only or not enabled:
+            reason = "--local-only / --local-slots -1" if self.local_only else "远端计算开关已关闭"
             self.log.write(f"{reason}：全部用例在本机执行")
             specs = []
         for spec in specs:
@@ -568,31 +714,50 @@ class Coordinator:
 
     # -------------------------------------------------------------- planning
     def allocate(self) -> None:
-        participants: list[tuple[str, int, Optional[RemoteRuntime]]] = [
-            ("local", self.args.local_slots, None)
-        ]
+        participants: list[tuple[str, int, Optional[RemoteRuntime]]] = []
+        if self.local_weight > 0:
+            participants.append(("local", self.local_weight, None))
         # Reserve a share for every enabled node, even one that is offline at
         # launch: if it reconnects while the local share is running, the job is
         # submitted then; otherwise the local node takes the share over.
         for remote in self.remotes:
             participants.append((remote.spec.id, remote.effective_slots, remote))
+        self.local_initial = []
         total_cases = len(self.cases)
-        total_slots = sum(max(1, slots) for _, slots, _ in participants)
-        quotas = [0] * len(participants)
-        fractions: list[float] = []
-        for index, (_, slots, _) in enumerate(participants):
-            raw = total_cases * max(1, slots) / total_slots
-            quotas[index] = int(raw)
-            fractions.append(raw - quotas[index])
-        assigned = sum(quotas)
-        remaining = total_cases - assigned
-        order = sorted(
-            range(len(participants)),
-            key=lambda item: (fractions[item], participants[item][1]),
-            reverse=True,
-        )
-        for index in order[:remaining]:
-            quotas[index] += 1
+        if not participants:
+            self.log.write("没有可用的计算节点，全部用例在本机执行")
+            self.local_initial = list(self.cases)
+            for case in self.local_initial:
+                case.state = "queued-local"
+                case.origin = "local"
+            return
+
+        if self.equal_split:
+            self.log.write(
+                f"未指定 --local-slots：按节点数平均分配（{len(participants)} 个节点）"
+            )
+            base, extra = divmod(total_cases, len(participants))
+            quotas = [
+                base + (1 if index < extra else 0)
+                for index in range(len(participants))
+            ]
+        else:
+            total_slots = sum(max(1, slots) for _, slots, _ in participants)
+            quotas = [0] * len(participants)
+            fractions: list[float] = []
+            for index, (_, slots, _) in enumerate(participants):
+                raw = total_cases * max(1, slots) / total_slots
+                quotas[index] = int(raw)
+                fractions.append(raw - quotas[index])
+            assigned = sum(quotas)
+            remaining = total_cases - assigned
+            order = sorted(
+                range(len(participants)),
+                key=lambda item: (fractions[item], participants[item][1]),
+                reverse=True,
+            )
+            for index in order[:remaining]:
+                quotas[index] += 1
         if total_cases and total_cases >= len(participants):
             for index in range(len(participants)):
                 if quotas[index] == 0:
@@ -602,25 +767,30 @@ class Coordinator:
                         quotas[index] = 1
 
         cursor = 0
-        local_count = quotas[0]
-        self.local_initial = self.cases[:local_count]
-        for case in self.local_initial:
-            case.state = "queued-local"
-            case.origin = "local"
-        self.log.write(f"本机分配 {local_count} 个用例，并发 {self.args.local_slots}")
-        cursor = local_count
-        for index, (_, slots, remote) in enumerate(participants[1:], start=1):
+        for index, (_, __, remote) in enumerate(participants):
             count = quotas[index]
-            if count <= 0 or remote is None:
+            if count <= 0:
                 continue
-            remote.cases = self.cases[cursor : cursor + count]
+            chunk = self.cases[cursor : cursor + count]
+            cursor += count
+            if remote is None:
+                self.local_initial.extend(chunk)
+                for case in chunk:
+                    case.state = "queued-local"
+                    case.origin = "local"
+                self.log.write(
+                    f"本机分配 {len(chunk)} 个用例"
+                    f"（{chunk[0].case_id} … {chunk[-1].case_id}），并发 {self.local_workers}"
+                )
+                continue
+            remote.cases = chunk
             for case in remote.cases:
                 case.state = "remote"
                 case.origin = remote.label
-            cursor += count
             first, last = remote.cases[0].case_id, remote.cases[-1].case_id
             self.log.write(
-                f"{remote.label} 分配 {count} 个用例（{first} … {last}），并发 {remote.effective_slots}"
+                f"{remote.label} 分配 {len(remote.cases)} 个用例（{first} … {last}），"
+                f"并发 {remote.effective_slots}"
             )
         remaining_cases = [case for case in self.cases if case.state == "pending"]
         if remaining_cases:
@@ -654,7 +824,7 @@ class Coordinator:
         job_id = f"sweep-{self.run_stamp}-{os.getpid()}-{remote_tag}{suffix}"[:90]
         input_relative = self.input_relative
         shared = {}
-        for relative, content in self.template_files.items():
+        for relative, content in self.send_files.items():
             if relative == input_relative:
                 continue
             cached = self.base64_cache.get(relative)
@@ -724,7 +894,7 @@ class Coordinator:
     # --------------------------------------------------------- local compute
     def start_local(self) -> None:
         self.local_pool = ThreadPoolExecutor(
-            max_workers=max(1, self.args.local_slots), thread_name_prefix="local-case"
+            max_workers=max(1, self.local_workers), thread_name_prefix="local-case"
         )
         for case in self.local_initial:
             self.queue_local(case)
@@ -742,8 +912,14 @@ class Coordinator:
         with case.lock:
             if case.state != "queued-local":
                 return
+            if self.stop.is_set():
+                case.state = "failed"
+                case.error = "运行已终止"
+                self.log.write(f"{case.case_id} 未启动：运行已终止")
+                return
             case.state = "local-running"
             started = time.time()
+            case.started_at = started
         env = {**os.environ, **self.env}
         env["NEXUS_CASE_ID"] = case.case_id
         env["NEXUS_CASE_KEY"] = self.args.key
@@ -757,7 +933,13 @@ class Coordinator:
             case.dir.mkdir(parents=True, exist_ok=True)
             self.stage_case(case)
             with case.lock:
-                if case.state != "local-running":
+                if case.state != "local-running" or self.stop.is_set():
+                    if self.stop.is_set() and case.state == "local-running":
+                        case.state = "failed"
+                        case.error = "运行已终止"
+                        case.finished_at = time.time()
+                        case.duration = case.finished_at - started
+                        self.log.write(f"{case.case_id} 未启动：运行已终止")
                     return
             with log_path.open("wb") as log_handle:
                 process = subprocess.Popen(
@@ -771,7 +953,7 @@ class Coordinator:
                 )
                 with case.lock:
                     case.process = process
-                    cancel_requested = case.state != "local-running"
+                    cancel_requested = case.state != "local-running" or self.stop.is_set()
                 if cancel_requested:
                     terminate_process(process)
                 try:
@@ -789,13 +971,17 @@ class Coordinator:
         with case.lock:
             if case.state != "local-running":
                 return
-            case.duration = time.time() - started
+            finished = time.time()
+            case.duration = finished - started
+            case.finished_at = finished
             if returncode == 0 and outputs_present(case.dir, self.outputs):
                 case.state = "done"
                 case.error = None
                 self.log.write(f"{case.case_id} 本机完成（mi={case.value}）")
             else:
                 case.state = "failed"
+                if self.stop.is_set() and returncode != 0:
+                    error = "运行已终止"
                 if error is None:
                     error = (
                         "计算超时"
@@ -887,7 +1073,7 @@ class Coordinator:
                 continue
             client = AgentClient(remote.spec, timeout=min(6.0, self.args.probe_timeout))
             if remote.job_id is None:
-                if self.rescue_started or remote.perm_failed:
+                if remote.rescue or remote.perm_failed:
                     continue
                 if time.time() < remote.next_submit_at:
                     continue
@@ -903,7 +1089,9 @@ class Coordinator:
                 remote.effective_slots = max(
                     1, min(remote.spec.slots, int(metrics.get("slots") or remote.spec.slots))
                 )
-                self.submit_remote(remote)
+                if self.submit_remote(remote) and remote.rescue_wait_until:
+                    remote.rescue_wait_until = 0.0
+                    self.log.write(f"{remote.label} 已在等待期内恢复，取消本机接续")
                 continue
             try:
                 detail = client.job(remote.job_id)
@@ -918,7 +1106,11 @@ class Coordinator:
             if not remote.online:
                 remote.online = True
                 self.log.write(f"{remote.label} 已重新上线")
+            if remote.rescue_wait_until:
+                remote.rescue_wait_until = 0.0
+                self.log.write(f"{remote.label} 已在等待期内恢复，取消本机接续")
             remote.detail = detail
+            self.record_remote_times(remote, detail)
             signature = json.dumps(
                 {
                     "state": detail.get("state"),
@@ -943,6 +1135,28 @@ class Coordinator:
             self.adopt_done_cases(remote, detail)
             if self.rescue_started and remote.rescue and remote.online and not remote.abandoned:
                 self.finish_remote_after_return(remote)
+
+    def record_remote_times(self, remote: RemoteRuntime, detail: dict) -> None:
+        if not remote.cases:
+            return
+        by_id = {case.case_id: case for case in remote.cases}
+        for entry in detail.get("cases") or []:
+            if not isinstance(entry, dict):
+                continue
+            case = by_id.get(str(entry.get("case_id") or ""))
+            if case is None:
+                continue
+            started = entry.get("startedAt")
+            finished = entry.get("finishedAt")
+            with case.lock:
+                if case.origin.startswith("local"):
+                    continue
+                if isinstance(started, (int, float)):
+                    case.started_at = float(started)
+                if isinstance(finished, (int, float)):
+                    case.finished_at = float(finished)
+                if case.started_at and case.finished_at >= case.started_at:
+                    case.duration = case.finished_at - case.started_at
 
     def adopt_done_cases(self, remote: RemoteRuntime, detail: dict) -> None:
         for entry in detail.get("cases") or []:
@@ -1059,6 +1273,33 @@ class Coordinator:
                 return False
         return True
 
+    def begin_rescue_wait(self, remote: RemoteRuntime, reason: str) -> bool:
+        """Start or advance the offline grace period; True when takeover is due."""
+        if remote.rescue:
+            return True
+        now = time.time()
+        if self.net_wait_seconds <= 0:
+            remote.rescue = True
+            remote.rescue_wait_until = 0.0
+            self.log.write(f"{remote.label} {reason}，立即转入本机接续")
+            return True
+        if remote.rescue_wait_until <= 0:
+            remote.rescue_wait_until = now + self.net_wait_seconds
+            self.log.write(
+                f"{remote.label} {reason}，等待 {self.net_wait_seconds / 60:g} 分钟后"
+                "转入本机接续"
+            )
+            return False
+        if now >= remote.rescue_wait_until:
+            remote.rescue = True
+            remote.rescue_wait_until = 0.0
+            self.log.write(
+                f"{remote.label} 等待 {self.net_wait_seconds / 60:g} 分钟仍未恢复，"
+                "转入本机接续"
+            )
+            return True
+        return False
+
     def evaluate_rescues(self) -> None:
         for remote in self.remotes:
             if remote.retry_only:
@@ -1069,7 +1310,10 @@ class Coordinator:
                 return
             self.rescue_started = True
             just_transitioned = True
-            self.log.write("本机份额已结束，检查各远端状态")
+            if self.local_weight > 0:
+                self.log.write("本机份额已结束，检查各远端状态")
+            else:
+                self.log.write("本机未分配初始份额，检查各远端状态")
         for remote in self.remotes:
             if remote.abandoned:
                 continue
@@ -1093,23 +1337,31 @@ class Coordinator:
                     try:
                         AgentClient(remote.spec, timeout=self.args.probe_timeout).metrics()
                         remote.online = True
+                        remote.next_submit_at = 0.0
                     except AgentError:
                         remote.online = False
-                if remote.online:
+                if remote.online and time.time() >= remote.next_submit_at:
                     if self.submit_remote(remote):
+                        if remote.rescue_wait_until:
+                            remote.rescue_wait_until = 0.0
+                            self.log.write(
+                                f"{remote.label} 已在等待期内恢复，取消本机接续"
+                            )
                         continue
-                remote.rescue = True
-                remote.abandoned = True if not remote.online else remote.abandoned
+                reason = "离线" if not remote.online else "提交失败"
+                if self.begin_rescue_wait(remote, reason):
+                    remote.abandoned = not remote.online
                 continue
             if remote.terminal:
                 remote.rescue = True
                 remote.abandoned = True
                 continue
             if not remote.online:
-                if not remote.rescue:
-                    remote.rescue = True
-                    self.log.write(f"{remote.label} 离线，剩余用例转入本机接续")
+                # Keep polling during the grace period; a returning node can
+                # still finish or submit its share.
+                self.begin_rescue_wait(remote, "离线")
                 continue
+            remote.rescue_wait_until = 0.0
             if self.args.stall_seconds and remote.last_progress_at:
                 if time.time() - remote.last_progress_at > self.args.stall_seconds:
                     self.log.write(
@@ -1164,6 +1416,8 @@ class Coordinator:
         return True
 
     def cancel_everything(self) -> None:
+        for future in list(self.local_futures.values()):
+            future.cancel()
         for case in self.cases:
             with case.lock:
                 process = case.process
@@ -1177,6 +1431,26 @@ class Coordinator:
                 except AgentError:
                     pass
                 remote.abandoned = True
+
+    def wait_local(self) -> None:
+        pool = self.local_pool
+        if pool is None:
+            return
+        pool.shutdown(wait=True, cancel_futures=True)
+        self.local_pool = None
+        self.local_futures.clear()
+
+    def mark_remaining_stopped(self) -> None:
+        finished = time.time()
+        for case in self.cases:
+            with case.lock:
+                if case.state in {"done", "failed"}:
+                    continue
+                case.state = "failed"
+                case.error = "运行已终止"
+                if case.started_at and not case.finished_at:
+                    case.finished_at = finished
+                    case.duration = finished - case.started_at
 
     def collect_outputs(self) -> None:
         copied = 0
@@ -1194,6 +1468,8 @@ class Coordinator:
                 destination = self.output_root / relative
                 try:
                     destination.parent.mkdir(parents=True, exist_ok=True)
+                    if destination.exists():
+                        destination.unlink()
                     shutil.copy2(source, destination)
                 except OSError as exc:
                     self.output_copy_failed = True
@@ -1207,26 +1483,126 @@ class Coordinator:
         else:
             self.log.write(f"没有可复制的输出文件（目标目录 {self.output_root}）")
 
+    def case_server_label(self, case: Case) -> str:
+        if case.origin.startswith("local"):
+            return "本机"
+        return re.sub(r"（重试）$", "", case.origin) or "未分配"
+
+    def progress_line(self, now: float) -> str:
+        totals: dict[str, int] = {}
+        dones: dict[str, int] = {}
+        for case in self.cases:
+            label = self.case_server_label(case)
+            totals[label] = totals.get(label, 0) + 1
+            if case.state == "done":
+                dones[label] = dones.get(label, 0) + 1
+        failed = sum(1 for case in self.cases if case.state == "failed")
+        local_total = totals.get("本机", 0)
+        local_done = dones.get("本机", 0)
+        parts = [
+            f"总进度 {sum(dones.values())}/{len(self.cases)}",
+            f"本机运行 {local_done}/{local_total}",
+        ]
+        if failed:
+            parts.insert(1, f"失败 {failed}")
+        remote_parts = []
+        for remote in self.remotes:
+            remote_total = totals.get(remote.label, 0)
+            remote_done = dones.get(remote.label, 0)
+            remote_parts.append(f"{remote.label} {remote_done}/{remote_total}")
+        if remote_parts:
+            parts.append("远端运行 " + "、".join(remote_parts))
+        parts.append(f"已用时 {format_duration(max(0.0, now - self.run_started))}")
+        return "，".join(parts)
+
+    def server_timings(self) -> list[dict]:
+        groups: dict[str, dict] = {}
+        for case in self.cases:
+            label = self.case_server_label(case)
+            stats = groups.setdefault(
+                label,
+                {
+                    "server": label,
+                    "cases": 0,
+                    "done": 0,
+                    "failed": 0,
+                    "timed_cases": 0,
+                    "case_seconds": 0.0,
+                    "first_started": 0.0,
+                    "last_finished": 0.0,
+                },
+            )
+            stats["cases"] += 1
+            if case.state == "done":
+                stats["done"] += 1
+            elif case.state == "failed":
+                stats["failed"] += 1
+            if case.started_at and case.finished_at:
+                stats["case_seconds"] += case.duration
+                stats["timed_cases"] += 1
+            if case.started_at and (not stats["first_started"] or case.started_at < stats["first_started"]):
+                stats["first_started"] = case.started_at
+            if case.finished_at > stats["last_finished"]:
+                stats["last_finished"] = case.finished_at
+        timings = []
+        for stats in groups.values():
+            case_seconds = round(stats["case_seconds"], 2)
+            count = stats["timed_cases"]
+            first = stats["first_started"]
+            last = stats["last_finished"]
+            wall_seconds = round(max(0.0, last - first), 2) if first and last else 0.0
+            timings.append(
+                {
+                    "server": stats["server"],
+                    "cases": stats["cases"],
+                    "done": stats["done"],
+                    "failed": stats["failed"],
+                    "timed_cases": count,
+                    "wall_seconds": wall_seconds,
+                    "case_seconds": case_seconds,
+                    "avg_case_seconds": round(case_seconds / count, 2) if count else 0.0,
+                    "parallelism": round(case_seconds / wall_seconds, 2) if wall_seconds else 0.0,
+                    "first_started_at": format_time(first),
+                    "last_finished_at": format_time(last),
+                }
+            )
+        timings.sort(key=lambda item: (-item["wall_seconds"], item["server"]))
+        return timings
+
     def write_summary(self) -> None:
         done = sum(1 for case in self.cases if case.state == "done")
         failed = [case for case in self.cases if case.state == "failed"]
+        finished = self.run_finished or time.time()
+        total_seconds = (
+            round(max(0.0, finished - self.run_started), 2) if self.run_started else 0.0
+        )
+        timings = self.server_timings()
         summary = {
             "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "started_at": format_time(self.run_started),
+            "finished_at": format_time(finished),
+            "total_seconds": total_seconds,
             "workdir": str(self.workdir),
             "command": self.command,
             "parameter": self.args.key,
             "outputs": self.outputs,
             "output_dir": str(self.output_root),
             "outputs_copied": self.output_count,
+            "send_filter": self.send_patterns,
+            "send_files": sorted(self.send_files),
             "total": len(self.cases),
             "done": done,
             "failed": len(failed),
+            "server_timings": timings,
             "cases": [
                 {
                     "case_id": case.case_id,
                     "value": case.value,
                     "state": case.state,
                     "origin": case.origin,
+                    "server": self.case_server_label(case),
+                    "started_at": format_time(case.started_at),
+                    "finished_at": format_time(case.finished_at),
                     "duration_seconds": round(case.duration, 2),
                     "error": case.error,
                     "dir": str(case.dir),
@@ -1237,6 +1613,15 @@ class Coordinator:
         path = self.workdir / "summary.json"
         path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         self.log.write(f"汇总已写入 {path}")
+        self.log.write(f"总耗时：{format_duration(total_seconds)}")
+        for item in timings:
+            self.log.write(
+                f"  {item['server']}：{item['cases']} 用例"
+                f"（完成 {item['done']}，失败 {item['failed']}），"
+                f"实际耗时 {format_duration(item['wall_seconds'])}，"
+                f"单用例平均 {format_duration(item['avg_case_seconds'])}，"
+                f"并行度 {item['parallelism']:.1f}×"
+            )
         self.log.write(f"完成 {done}/{len(self.cases)}，失败 {len(failed)}")
         for case in failed[:20]:
             self.log.write(f"  失败 {case.case_id} (mi={case.value})：{case.error}")
@@ -1246,6 +1631,7 @@ class Coordinator:
 
     # -------------------------------------------------------------------- run
     def run(self) -> int:
+        self.run_started = time.time()
         self.prepare()
         self.load_remote_state()
         if self.args.dry_run:
@@ -1275,15 +1661,15 @@ class Coordinator:
             now = time.time()
             if now - last_status > 30:
                 last_status = now
-                done = sum(1 for case in self.cases if case.state == "done")
-                failed = sum(1 for case in self.cases if case.state == "failed")
-                active = len(self.local_futures)
-                self.log.write(f"总进度 {done}/{len(self.cases)}，失败 {failed}，本机运行 {active}")
+                self.log.write(self.progress_line(now))
             time.sleep(self.args.poll)
         if self.stop.is_set():
             self.log.write("收到终止信号，正在停止本机与远端任务")
             self.cancel_everything()
+            self.wait_local()
+            self.mark_remaining_stopped()
             self.collect_outputs()
+            self.run_finished = time.time()
             self.write_summary()
             return 130
         # Stop remote jobs that still have pending/running cases; all local
@@ -1297,6 +1683,7 @@ class Coordinator:
                     pass
                 remote.abandoned = True
         self.collect_outputs()
+        self.run_finished = time.time()
         self.write_summary()
         return self.exit_code
 
@@ -1340,6 +1727,8 @@ def extract_archive_safe(archive: Path, target: Path) -> None:
             source = bundle.extractfile(member)
             if source is None:
                 continue
+            if destination.exists():
+                destination.unlink()
             with destination.open("wb") as handle:
                 shutil.copyfileobj(source, handle)
 
@@ -1349,13 +1738,29 @@ def build_parser() -> argparse.ArgumentParser:
         description="Distribute a parameter sweep between this server and NEXUS remote agents.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--template", default=".", help="directory containing solver inputs")
+    parser.add_argument(
+        "--template",
+        default=".",
+        help="directory containing solver inputs (default: current directory)",
+    )
     parser.add_argument(
         "--input-file",
         default="",
         help=(
             "input deck to rewrite, relative to --template; omit to copy files "
             "unchanged and pass NEXUS_CASE_KEY/VALUE to the command"
+        ),
+    )
+    parser.add_argument(
+        "--send-file",
+        "--send_file",
+        dest="send_file",
+        action="append",
+        default=None,
+        metavar="PATTERN",
+        help=(
+            "file, directory or glob relative to --template to upload to remotes; "
+            "repeat or comma-separate; omit = upload every template file"
         ),
     )
     parser.add_argument("--key", default="turb_m_mode", help="parameter name in the input deck")
@@ -1375,9 +1780,30 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--command", default="mpirun -np 2 ffw2d-antlength", help="compute command"
     )
-    parser.add_argument("--local-slots", type=int, default=2, help="concurrent local cases")
+    parser.add_argument(
+        "--local-slots",
+        type=int,
+        default=None,
+        help=(
+            "concurrent local cases (default 1); omit = join with 1 worker and "
+            "split evenly by node count, 0 = remote only, -1 = local only"
+        ),
+    )
     parser.add_argument("--case-timeout", type=float, default=0, help="seconds per case, 0=unlimited")
-    parser.add_argument("--config", default=str(DEFAULT_CONFIG), help="NEXUS remotes.json path")
+    parser.add_argument(
+        "--config",
+        default=str(DEFAULT_CONFIG),
+        help="shared NEXUS remotes.json path (world-readable default)",
+    )
+    parser.add_argument(
+        "--netdelay",
+        type=float,
+        default=None,
+        help=(
+            "minutes to wait for an offline remote before taking its cases locally; "
+            "overrides net_wait_minutes from the config; 0 = immediate"
+        ),
+    )
     parser.add_argument("--workdir", default="", help="run directory (default: auto timestamp)")
     parser.add_argument("--local-only", action="store_true", help="ignore all remote nodes")
     parser.add_argument("--exclude", action="append", default=[], help="extra glob to skip from template")
@@ -1397,6 +1823,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     if args.case_timeout is not None and args.case_timeout <= 0:
         args.case_timeout = None
+    if args.netdelay is not None and args.netdelay < 0:
+        parser.error("--netdelay 不能为负数")
     if not args.workdir:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         args.workdir = str(
@@ -1439,8 +1867,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         coordinator.cancel_everything()
         raise
     finally:
-        if coordinator.local_pool is not None:
-            coordinator.local_pool.shutdown(wait=False)
+        coordinator.wait_local()
         coordinator.log.close()
 
 

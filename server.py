@@ -124,7 +124,7 @@ class NexusHandler(BaseHTTPRequestHandler):
 
     # --------------------------------------------------------------- plumbing
     def log_message(self, fmt: str, *args: object) -> None:
-        if self.path.startswith("/api/stream"):
+        if getattr(self, "path", "").startswith("/api/stream"):
             return
         LOGGER.info("%s - %s", self.client_address[0], fmt % args)
 
@@ -559,6 +559,7 @@ class NexusHandler(BaseHTTPRequestHandler):
                         body.get("username"),
                         session.username,
                         self._client_ip(),
+                        force=body.get("force") is True,
                     )
                 except UserError as exc:
                     self._send_json(exc.status, {"ok": False, "error": exc.message})
@@ -890,6 +891,41 @@ class NexusHandler(BaseHTTPRequestHandler):
                         "ok": True,
                         "enabled": state,
                         "message": "远端节点已加入计算" if state else "远端节点已暂停参与计算",
+                    },
+                )
+                return
+            if path == "/api/remotes/net-delay":
+                session = self._require_write()
+                if session is None:
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                minutes = body.get("minutes")
+                if (
+                    not isinstance(minutes, (int, float))
+                    or isinstance(minutes, bool)
+                    or minutes != minutes
+                ):
+                    self._error(400, "minutes 必须是数字")
+                    return
+                if minutes < 0 or minutes > 1440:
+                    self._error(400, "离线等待需在 0-1440 分钟之间")
+                    return
+                value = self.app.remotes.set_net_wait_minutes(minutes)
+                self.app.audit.write(
+                    session.username,
+                    "remote.netdelay",
+                    f"{value:g}",
+                    self._client_ip(),
+                    "ok",
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "netWaitMinutes": value,
+                        "message": f"离线接管等待已设为 {value:g} 分钟",
                     },
                 )
                 return

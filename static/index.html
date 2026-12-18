@@ -7,8 +7,8 @@
   <title>四室微波组算力服务器 · 系统控制台</title>
   <script src="/static/js/theme.js?v=16"></script>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/css/app.css?v=23">
-  <script src="/static/js/app.js?v=23" defer></script>
+  <link rel="stylesheet" href="/static/css/app.css?v=36">
+  <script src="/static/js/app.js?v=36" defer></script>
 </head>
 <body class="app-body">
   <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -200,7 +200,6 @@
                     <h2 id="hostName">--</h2>
                     <span class="terminal-badge">ROOT NODE</span>
                   </div>
-                  <p class="hero-subtitle" id="hostCpuModel">正在连接服务器...</p>
                 </div>
                 <div class="hero-orbit" aria-hidden="true">
                   <div class="orbit-ring ring-one"></div>
@@ -208,6 +207,36 @@
                   <div class="orbit-core"></div>
                   <span class="orbit-sat sat-one"></span>
                   <span class="orbit-sat sat-two"></span>
+                </div>
+              </div>
+              <div class="hero-config" id="heroConfig" aria-label="硬件配置摘要">
+                <div class="hero-config-item" id="heroConfigCpuItem">
+                  <span class="hero-config-icon"><svg class="icon"><use href="#i-cpu"/></svg></span>
+                  <div class="hero-config-copy">
+                    <span class="hero-config-label">CPU</span>
+                    <strong id="heroConfigCpu">正在检测...</strong>
+                  </div>
+                </div>
+                <div class="hero-config-item" id="heroConfigGpuItem">
+                  <span class="hero-config-icon"><svg class="icon"><use href="#i-gpu"/></svg></span>
+                  <div class="hero-config-copy">
+                    <span class="hero-config-label">GPU</span>
+                    <strong id="heroConfigGpu">正在检测...</strong>
+                  </div>
+                </div>
+                <div class="hero-config-item" id="heroConfigMemItem">
+                  <span class="hero-config-icon"><svg class="icon"><use href="#i-memory"/></svg></span>
+                  <div class="hero-config-copy">
+                    <span class="hero-config-label">内存</span>
+                    <strong id="heroConfigMem">--</strong>
+                  </div>
+                </div>
+                <div class="hero-config-item" id="heroConfigDiskItem">
+                  <span class="hero-config-icon"><svg class="icon"><use href="#i-disk"/></svg></span>
+                  <div class="hero-config-copy">
+                    <span class="hero-config-label">硬盘</span>
+                    <strong id="heroConfigDisk">--</strong>
+                  </div>
                 </div>
               </div>
               <div class="hero-queue" id="heroQueue">
@@ -254,11 +283,16 @@
                 <strong id="heroGpus">--</strong>
                 <span id="heroGpuDetail">计算卡在线</span>
               </div>
+              <div class="hero-stat">
+                <span class="eyebrow">POWER</span>
+                <strong id="heroPower">--</strong>
+                <span id="heroPowerDetail">整机功耗</span>
+              </div>
             </div>
           </section>
 
           <div class="kpi-grid">
-            <article class="metric-card accent-cyan">
+            <article class="metric-card accent-violet">
               <div class="metric-head">
                 <span class="metric-icon"><svg class="icon"><use href="#i-cpu"/></svg></span>
                 <span class="metric-label">CPU 负载</span>
@@ -302,7 +336,7 @@
               <canvas class="sparkline" id="memSpark" aria-hidden="true"></canvas>
             </article>
 
-            <article class="metric-card accent-green">
+            <article class="metric-card accent-violet">
               <div class="metric-head">
                 <span class="metric-icon"><svg class="icon"><use href="#i-gpu"/></svg></span>
                 <span class="metric-label">GPU 集群</span>
@@ -424,7 +458,7 @@
               <div>
                 <div class="eyebrow">ACCELERATOR ARRAY</div>
                 <h2>GPU 计算节点</h2>
-                <p>利用率、显存、功率与计算进程</p>
+                <p>本机与在线远端节点的利用率、显存、功率与计算进程</p>
               </div>
               <div class="panel-actions">
                 <span class="status-chip status-chip-green" id="gpuStatusChip"><span class="status-dot"></span>在线</span>
@@ -434,6 +468,7 @@
               <div class="skeleton-block skeleton-gpu"></div>
               <div class="skeleton-block skeleton-gpu"></div>
             </div>
+            <div class="gpu-remote-list" id="gpuRemoteList"></div>
           </section>
 
           <div class="two-column">
@@ -726,13 +761,18 @@
               <div class="remote-control-note">
                 <svg class="icon"><use href="#i-shield"/></svg>
                 <div>
-                  <strong>代理令牌只保存在本机</strong>
-                  <span>浏览器看不到明文令牌；节点与开关状态持久化在 <code>data/remotes.json</code>（权限 600）。</span>
+                  <strong>配置由管理员统一维护</strong>
+                  <span>浏览器看不到明文令牌；<code>/etc/nexus/remotes.json</code> 对本机用户可读（含节点令牌），distributed_sweep.py 默认读取，无需 <code>--config</code>。</span>
                 </div>
               </div>
-              <div class="remote-control-path">
-                <span>离线接管</span>
-                <strong>远端失联时，本机自动接续其未完成用例</strong>
+              <div class="remote-control-path remote-delay-control">
+                <span>离线接管等待</span>
+                <strong>远端失联后，等待该时长再转为本地接续</strong>
+                <div class="remote-delay-row">
+                  <input id="remoteNetWait" class="remote-delay-input" type="number" min="0" max="1440" step="1" inputmode="numeric" aria-label="离线接管等待分钟数">
+                  <span class="remote-delay-unit">分钟</span>
+                  <button class="button button-ghost button-small" id="remoteNetWaitSave" type="button" data-admin-only>保存</button>
+                </div>
               </div>
             </div>
           </section>
@@ -783,6 +823,14 @@
                   <strong>注册为系统服务</strong>
                   <code class="remote-code">deploy/nexus-remote-agent.service</code>
                   <span class="remote-help-note">模板内含 systemd 加固参数，替换占位符后启用即可开机自启。</span>
+                </div>
+              </div>
+              <div class="remote-help-step">
+                <span class="remote-step-index">04</span>
+                <div>
+                  <strong>升级代理以显示完整 GPU 遥测</strong>
+                  <code class="remote-code">scp remote_agent.py &lt;B 用户&gt;@&lt;B 地址&gt;:/opt/nexus-agent/remote_agent.py<br>sudo systemctl restart nexus-remote-agent</code>
+                  <span class="remote-help-note">v1.2 起在驱动支持时提供显存控制器活动率、实时显存带宽和 GPU 进程列表；v1.3 补充 RTX 50 系列显存峰值回退。</span>
                 </div>
               </div>
             </div>
@@ -1099,6 +1147,11 @@
         <svg class="icon"><use href="#i-alert"/></svg>
         <div><strong>请确认</strong><span id="deleteAccountNote">删除后无法恢复，请提前备份重要数据。</span></div>
       </div>
+      <label class="switch-label delete-force" id="deleteForceRow" hidden>
+        <input type="checkbox" id="deleteForceCheckbox">
+        <span class="switch"></span>
+        <span>强制删除：先终止该用户的所有进程</span>
+      </label>
       <div class="form-error" id="deleteAccountError" hidden></div>
       <div class="modal-actions">
         <button class="button button-ghost" type="button" data-close-modal>取消</button>
@@ -1197,7 +1250,7 @@
               <input id="remoteToken" type="text" maxlength="256" autocomplete="off" spellcheck="false" placeholder="至少 16 位，与 B 端 --token 一致">
               <button class="inline-button" id="remoteTokenGenBtn" type="button" title="生成随机令牌">生成</button>
             </div>
-            <small id="remoteTokenHint">令牌仅写入服务器端的 data/remotes.json，不会回显到浏览器。</small>
+            <small id="remoteTokenHint">令牌仅写入服务器端的 /etc/nexus/remotes.json，不会回显到浏览器。</small>
           </div>
         </div>
         <label class="switch-label remote-enabled-row" id="remoteEnabledRow">

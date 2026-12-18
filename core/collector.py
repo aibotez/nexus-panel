@@ -20,19 +20,27 @@ LOGGER = logging.getLogger("nexus.collector")
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
 CPU_RE = re.compile(r"^cpu(\d+)$")
-GPU_BUS_WIDTHS = (
-    (re.compile(r"RTX\s*4090", re.I), 384),
-    (re.compile(r"RTX\s*4080", re.I), 256),
-    (re.compile(r"RTX\s*4070", re.I), 192),
-    (re.compile(r"RTX\s*3090", re.I), 384),
-    (re.compile(r"RTX\s*3080\s*Ti", re.I), 384),
-    (re.compile(r"RTX\s*3080", re.I), 320),
-    (re.compile(r"RTX\s*3070", re.I), 256),
-    (re.compile(r"RTX\s*A6000", re.I), 384),
-    (re.compile(r"RTX\s*A5000", re.I), 256),
-    (re.compile(r"RTX\s*A4000", re.I), 192),
-    (re.compile(r"\bA100\b", re.I), 5120),
-    (re.compile(r"\bH100\b", re.I), 5120),
+# pattern, bus width (bits), max memory clock (MHz), peak bandwidth (bytes/s)
+GPU_SPECS = (
+    (re.compile(r"RTX\s*5090\s*D\s*V2", re.I), 384, 14000, 1344_000_000_000),
+    (re.compile(r"RTX\s*5090", re.I), 512, 14000, 1792_000_000_000),
+    (re.compile(r"RTX\s*5080", re.I), 256, 15000, 960_000_000_000),
+    (re.compile(r"RTX\s*5070\s*Ti", re.I), 256, 14000, 896_000_000_000),
+    (re.compile(r"RTX\s*5070", re.I), 192, 14000, 672_000_000_000),
+    (re.compile(r"RTX\s*5060\s*Ti", re.I), 128, 14000, 448_000_000_000),
+    (re.compile(r"RTX\s*5060", re.I), 128, 14000, 448_000_000_000),
+    (re.compile(r"RTX\s*4090", re.I), 384, 10500, 1008_000_000_000),
+    (re.compile(r"RTX\s*4080", re.I), 256, 11200, 716_800_000_000),
+    (re.compile(r"RTX\s*4070", re.I), 192, None, None),
+    (re.compile(r"RTX\s*3090", re.I), 384, None, None),
+    (re.compile(r"RTX\s*3080\s*Ti", re.I), 384, None, None),
+    (re.compile(r"RTX\s*3080", re.I), 320, None, None),
+    (re.compile(r"RTX\s*3070", re.I), 256, None, None),
+    (re.compile(r"RTX\s*A6000", re.I), 384, None, None),
+    (re.compile(r"RTX\s*A5000", re.I), 256, None, None),
+    (re.compile(r"RTX\s*A4000", re.I), 192, None, None),
+    (re.compile(r"\bA100\b", re.I), 5120, None, None),
+    (re.compile(r"\bH100\b", re.I), 5120, None, None),
 )
 
 
@@ -94,11 +102,45 @@ def _round(value: Optional[float], digits: int = 1) -> Optional[float]:
     return round(float(value), digits)
 
 
-def _gpu_bus_width(name: str) -> Optional[int]:
-    for pattern, width in GPU_BUS_WIDTHS:
+def _parse_ipmi_power(text: str) -> Optional[dict]:
+    readings: dict[str, float] = {}
+    for line in text.splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip().lower()
+        match = re.search(r"([-+]?\d+(?:\.\d+)?)\s*(?:watts?|w)\b", value, re.I)
+        if not match:
+            continue
+        number = float(match.group(1))
+        if key.startswith("instantaneous"):
+            readings["watts"] = number
+        elif key.startswith("minimum"):
+            readings["min"] = number
+        elif key.startswith("maximum"):
+            readings["max"] = number
+        elif key.startswith("average"):
+            readings["average"] = number
+    if "watts" not in readings:
+        return None
+    watts = readings["watts"]
+    return {
+        "available": True,
+        "watts": round(watts, 1),
+        "min": round(readings.get("min", watts), 1),
+        "max": round(readings.get("max", watts), 1),
+        "average": round(readings.get("average", watts), 1),
+        "source": "ipmi",
+    }
+
+
+def _gpu_spec(
+    name: str,
+) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    for pattern, width, clock, peak in GPU_SPECS:
         if pattern.search(name):
-            return width
-    return None
+            return width, clock, peak
+    return None, None, None
 
 
 def _smartctl_text_field(text: str, names: tuple[str, ...]) -> str:
@@ -160,6 +202,8 @@ class MetricsCollector:
         self._users: dict[int, tuple[str, int]] = {}
         self._known_uids: set[int] = set()
         self._memory_hardware_cache: Optional[dict] = None
+        self._power_cache: Optional[dict] = None
+        self._power_at = 0.0
 
     # ------------------------------------------------------------------ setup
     def _read_cpu_topology(self, cpu_id: int, online: bool) -> dict:
@@ -202,6 +246,17 @@ class MetricsCollector:
         self._present_cpus = set(present or cpu_ids)
         self._online_cpus = online
         return topology
+
+    def _smt_active(self) -> bool:
+        text = _read_text("/sys/devices/system/cpu/smt/active")
+        if text is not None:
+            return text.strip() == "1"
+        counts: dict[tuple[Optional[int], Optional[int]], int] = {}
+        for cpu_id in self._online_cpus:
+            entry = self._topology.get(cpu_id) or {}
+            key = (entry.get("socket"), entry.get("core"))
+            counts[key] = counts.get(key, 0) + 1
+        return any(count > 1 for count in counts.values())
 
     def _refresh_cpu_topology(self, online_ids: set[int]) -> None:
         for cpu_id in online_ids:
@@ -366,6 +421,7 @@ class MetricsCollector:
         uptime = self._uptime_seconds()
         self._boot_time = now - uptime
         network = self._sample_network(monotonic_now)
+        power = self._sample_power(monotonic_now)
         disks = self._sample_disks(monotonic_now)
         load = self._load_avg()
         cpu_temp_max = max(
@@ -431,6 +487,7 @@ class MetricsCollector:
             },
             "disks": disks,
             "network": network,
+            "power": power,
             "processes": processes[: self.settings.top_processes],
             "processCount": len(processes),
             "userStats": user_stats_serializable,
@@ -547,6 +604,7 @@ class MetricsCollector:
             "percent": round(overall, 1),
             "cores": cores,
             "sockets": socket_stats,
+            "smtActive": self._smt_active(),
             "physicalCores": physical_cores,
             "logicalCpus": len(self._present_cpus),
             "onlineCpus": online_count,
@@ -705,18 +763,25 @@ class MetricsCollector:
                 memory_total = _safe_float(row[5], 0) or 0
                 name = row[2].strip()
                 memory_clock = _safe_float(row[11])
-                memory_clock_max = _safe_float(row[13]) or memory_clock
+                spec_bus_width, spec_clock, spec_peak = _gpu_spec(name)
+                memory_clock_max = _safe_float(row[13]) or spec_clock or memory_clock
+                if (
+                    memory_clock
+                    and memory_clock_max is not None
+                    and memory_clock_max < memory_clock
+                ):
+                    memory_clock_max = memory_clock
                 memory_utilization = _round(_safe_float(row[12]), 1)
-                bus_width = _gpu_bus_width(name)
-                memory_bandwidth = None
+                bus_width = spec_bus_width
+                memory_bandwidth = spec_peak
                 memory_bandwidth_estimated = None
-                if bus_width and memory_clock_max:
+                if memory_bandwidth is None and bus_width and memory_clock_max:
                     # GDDR memory transfers twice per clock; bus width is in bits.
                     memory_bandwidth = int(memory_clock_max * 1_000_000 * 2 * bus_width / 8)
-                    if memory_utilization is not None:
-                        memory_bandwidth_estimated = int(
-                            memory_bandwidth * memory_utilization / 100
-                        )
+                if memory_bandwidth and memory_utilization is not None:
+                    memory_bandwidth_estimated = int(
+                        memory_bandwidth * memory_utilization / 100
+                    )
                 gpu = {
                     "index": index,
                     "uuid": row[1].strip(),
@@ -1258,6 +1323,41 @@ class MetricsCollector:
             self._disks = disks
             self._disks_at = monotonic_now
         return self._disks
+
+    # ----------------------------------------------------------------- power
+    def _sample_power(self, monotonic_now: float) -> dict:
+        if self._power_cache is not None and monotonic_now - self._power_at < 5.0:
+            return self._power_cache
+        self._power_at = monotonic_now
+        command = ["ipmitool", "dcmi", "power", "reading"]
+        if os.geteuid() != 0:
+            command = ["sudo", "-n", *command]
+        env = {**os.environ, "LANG": "C", "LC_ALL": "C"}
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                env=env,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            self._power_cache = {"available": False, "error": str(exc)[:160]}
+            return self._power_cache
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip().replace("\n", " ")[:160]
+            self._power_cache = {
+                "available": False,
+                "error": detail or "ipmitool 执行失败",
+            }
+            return self._power_cache
+        parsed = _parse_ipmi_power(result.stdout or "")
+        if parsed is None:
+            self._power_cache = {"available": False, "error": "无法解析 IPMI 功耗输出"}
+            return self._power_cache
+        self._power_cache = parsed
+        return parsed
 
     # ---------------------------------------------------------------- network
     def _sample_network(self, monotonic_now: float) -> dict:

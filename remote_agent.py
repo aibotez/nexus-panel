@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import platform
+import pwd
 import re
 import secrets
 import shutil
@@ -40,7 +41,39 @@ from typing import Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 AGENT_NAME = "nexus-remote-agent"
-AGENT_VERSION = "1.1"
+AGENT_VERSION = "1.3"
+
+# pattern, bus width (bits), max memory clock (MHz), peak bandwidth (bytes/s)
+GPU_SPECS = (
+    (re.compile(r"RTX\s*5090\s*D\s*V2", re.I), 384, 14000, 1344_000_000_000),
+    (re.compile(r"RTX\s*5090", re.I), 512, 14000, 1792_000_000_000),
+    (re.compile(r"RTX\s*5080", re.I), 256, 15000, 960_000_000_000),
+    (re.compile(r"RTX\s*5070\s*Ti", re.I), 256, 14000, 896_000_000_000),
+    (re.compile(r"RTX\s*5070", re.I), 192, 14000, 672_000_000_000),
+    (re.compile(r"RTX\s*5060\s*Ti", re.I), 128, 14000, 448_000_000_000),
+    (re.compile(r"RTX\s*5060", re.I), 128, 14000, 448_000_000_000),
+    (re.compile(r"RTX\s*4090", re.I), 384, 10500, 1008_000_000_000),
+    (re.compile(r"RTX\s*4080", re.I), 256, 11200, 716_800_000_000),
+    (re.compile(r"RTX\s*4070", re.I), 192, None, None),
+    (re.compile(r"RTX\s*3090", re.I), 384, None, None),
+    (re.compile(r"RTX\s*3080\s*Ti", re.I), 384, None, None),
+    (re.compile(r"RTX\s*3080", re.I), 320, None, None),
+    (re.compile(r"RTX\s*3070", re.I), 256, None, None),
+    (re.compile(r"RTX\s*A6000", re.I), 384, None, None),
+    (re.compile(r"RTX\s*A5000", re.I), 256, None, None),
+    (re.compile(r"RTX\s*A4000", re.I), 192, None, None),
+    (re.compile(r"\bA100\b", re.I), 5120, None, None),
+    (re.compile(r"\bH100\b", re.I), 5120, None, None),
+)
+
+
+def _gpu_spec(
+    name: str,
+) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    for pattern, width, clock, peak in GPU_SPECS:
+        if pattern.search(name):
+            return width, clock, peak
+    return None, None, None
 MAX_BODY = 64 * 1024 * 1024
 MAX_CASES = 20000
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
@@ -358,8 +391,9 @@ class Telemetry:
         if not executable:
             return []
         query = (
-            "index,name,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,"
-            "fan.speed,power.draw,power.limit,clocks.current.graphics,clocks.current.memory"
+            "index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,"
+            "fan.speed,power.draw,power.limit,clocks.sm,clocks.mem,utilization.memory,"
+            "clocks.max.mem"
         )
         try:
             result = subprocess.run(
@@ -372,10 +406,12 @@ class Telemetry:
         except (OSError, subprocess.TimeoutExpired):
             return []
         gpus: list[dict] = []
+        uuid_to_gpu: dict[str, dict] = {}
         for row in csv.reader(result.stdout.splitlines()):
-            if len(row) < 12:
+            if len(row) < 14:
                 continue
             values = [cell.strip() for cell in row]
+
             def number(index: int) -> Optional[float]:
                 text = values[index]
                 if text.upper() in {"N/A", "[N/A]", "NOT SUPPORTED", ""}:
@@ -384,30 +420,121 @@ class Telemetry:
                     return float(text)
                 except ValueError:
                     return None
+
+            def rounded(value: Optional[float], digits: int = 0) -> Optional[float]:
+                return round(value, digits) if value is not None else None
+
             memory_used = number(4)
             memory_total = number(5)
-            utilization = number(3)
-            gpus.append(
-                {
-                    "index": int(number(0) or len(gpus)),
-                    "name": values[1],
-                    "uuid": values[2],
-                    "utilization": utilization,
-                    "memoryUsed": int(memory_used) if memory_used is not None else None,
-                    "memoryTotal": int(memory_total) if memory_total is not None else None,
-                    "memoryPercent": (
-                        round(memory_used * 100.0 / memory_total, 1)
-                        if memory_used is not None and memory_total
-                        else None
-                    ),
-                    "temperature": number(6),
-                    "fan": number(7),
-                    "power": number(8),
-                    "powerLimit": number(9),
-                    "clockGraphics": number(10),
-                    "clockMemory": number(11),
-                }
+            memory_used_bytes = (
+                int(memory_used * 1024 * 1024) if memory_used is not None else None
             )
+            memory_total_bytes = (
+                int(memory_total * 1024 * 1024) if memory_total is not None else None
+            )
+            memory_clock = number(11)
+            spec_bus_width, spec_clock, spec_peak = _gpu_spec(values[2])
+            memory_clock_max = number(13) or spec_clock or memory_clock
+            if (
+                memory_clock
+                and memory_clock_max is not None
+                and memory_clock_max < memory_clock
+            ):
+                memory_clock_max = memory_clock
+            memory_utilization = rounded(number(12), 1)
+            bus_width = spec_bus_width
+            memory_bandwidth = spec_peak
+            memory_bandwidth_estimated = None
+            if memory_bandwidth is None and bus_width and memory_clock_max:
+                # GDDR memory transfers twice per clock; bus width is in bits.
+                memory_bandwidth = int(memory_clock_max * 1_000_000 * 2 * bus_width / 8)
+            if memory_bandwidth and memory_utilization is not None:
+                memory_bandwidth_estimated = int(
+                    memory_bandwidth * memory_utilization / 100
+                )
+            gpu = {
+                "index": int(number(0) or len(gpus)),
+                "name": values[2],
+                "uuid": values[1],
+                "utilization": rounded(number(3), 0),
+                "memoryUsed": memory_used_bytes,
+                "memoryTotal": memory_total_bytes,
+                "memoryPercent": (
+                    round(memory_used * 100.0 / memory_total, 1)
+                    if memory_used is not None and memory_total
+                    else None
+                ),
+                "temperature": rounded(number(6), 1),
+                "fan": rounded(number(7), 0),
+                "power": rounded(number(8), 1),
+                "powerLimit": rounded(number(9), 1),
+                "clock": rounded(number(10), 0),
+                "memoryClock": rounded(memory_clock, 0),
+                "memoryClockMax": rounded(memory_clock_max, 0),
+                "memoryUtilization": memory_utilization,
+                "memoryBusWidth": bus_width,
+                "memoryBandwidth": memory_bandwidth,
+                "memoryBandwidthEstimated": memory_bandwidth_estimated,
+                "processes": [],
+            }
+            gpus.append(gpu)
+            uuid_to_gpu[gpu["uuid"]] = gpu
+
+        try:
+            apps = subprocess.run(
+                [
+                    executable,
+                    "--query-compute-apps=gpu_uuid,pid,process_name,used_memory",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            apps = None
+        if apps is not None:
+            for row in csv.reader(apps.stdout.splitlines()):
+                if len(row) < 4:
+                    continue
+                gpu = uuid_to_gpu.get(row[0].strip())
+                if gpu is None:
+                    continue
+                try:
+                    pid = int(row[1].strip())
+                except ValueError:
+                    continue
+                try:
+                    memory_mb = float(row[3].strip())
+                except ValueError:
+                    memory_mb = 0.0
+                name = row[2].strip()
+                user = ""
+                command = name
+                try:
+                    proc = Path(f"/proc/{pid}")
+                    uid = proc.stat().st_uid
+                    try:
+                        user = pwd.getpwuid(uid).pw_name
+                    except KeyError:
+                        user = str(uid)
+                    comm = (proc / "comm").read_text(encoding="utf-8").strip()
+                    if comm:
+                        name = comm
+                    cmdline = (proc / "cmdline").read_bytes()
+                    command = cmdline.replace(b"\0", b" ").decode("utf-8", "replace").strip() or name
+                except OSError:
+                    pass
+                gpu["processes"].append(
+                    {
+                        "pid": pid,
+                        "name": name,
+                        "user": user,
+                        "memory": int(memory_mb * 1024 * 1024),
+                        "command": command,
+                    }
+                )
         gpus.sort(key=lambda item: item["index"])
         return gpus
 
