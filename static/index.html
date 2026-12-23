@@ -7,13 +7,14 @@
   <title>四室微波组算力服务器 · 系统控制台</title>
   <script src="/static/js/theme.js?v=16"></script>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/css/app.css?v=36">
-  <script src="/static/js/app.js?v=36" defer></script>
+  <link rel="stylesheet" href="/static/css/app.css?v=45">
+  <script src="/static/js/app.js?v=45" defer></script>
 </head>
 <body class="app-body">
   <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></symbol>
     <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1.5"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></symbol>
     <symbol id="i-memory" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10v4M10 10v4M14 10v4M18 10v4M6 18v3M18 18v3"/></symbol>
     <symbol id="i-gpu" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="9" cy="12" r="3"/><circle cx="9" cy="12" r=".6"/><path d="M15 10h4M15 14h4M5 19v2M9 19v2"/></symbol>
@@ -40,6 +41,7 @@
     <symbol id="i-user-plus" viewBox="0 0 24 24"><path d="M15 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></symbol>
     <symbol id="i-group" viewBox="0 0 24 24"><path d="M6 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><circle cx="12" cy="7" r="4"/><path d="M2 21v-1.5A3.5 3.5 0 0 1 5.5 16M22 21v-1.5a3.5 3.5 0 0 0-3.5-3.5"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m10.85 12.15 8.15-8.15M15 8l3 3M18 5l3 3"/></symbol>
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 4v16M15 4v16"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8V4Z"/></symbol>
@@ -91,6 +93,11 @@
           <span>任务队列</span>
           <svg class="icon nav-chevron"><use href="#i-chevron"/></svg>
         </button>
+        <button class="nav-item" data-page="docs" type="button">
+          <svg class="icon"><use href="#i-book"/></svg>
+          <span>帮助文档</span>
+          <svg class="icon nav-chevron"><use href="#i-chevron"/></svg>
+        </button>
         <span class="nav-label nav-label-spaced">SYSTEM</span>
         <button class="nav-item" data-page="power" type="button">
           <svg class="icon"><use href="#i-power"/></svg>
@@ -99,7 +106,7 @@
         </button>
         <button class="nav-item" id="navSecurityBtn" type="button">
           <svg class="icon"><use href="#i-shield"/></svg>
-          <span>安全设置</span>
+          <span>账户安全</span>
         </button>
         <button class="nav-item" id="navRefreshBtn" type="button">
           <svg class="icon"><use href="#i-refresh"/></svg>
@@ -156,9 +163,6 @@
             <svg class="icon theme-icon-sun"><use href="#i-sun"/></svg>
             <svg class="icon theme-icon-moon"><use href="#i-moon"/></svg>
           </button>
-          <button class="icon-button" id="topSettingsBtn" type="button" aria-label="安全设置" title="安全设置">
-            <svg class="icon"><use href="#i-settings"/></svg>
-          </button>
           <button class="icon-button mobile-hide" id="topRefreshBtn" type="button" aria-label="刷新数据" title="刷新数据">
             <svg class="icon"><use href="#i-refresh"/></svg>
           </button>
@@ -170,7 +174,7 @@
           <svg class="icon"><use href="#i-shield"/></svg>
           <div>
             <strong>当前为只读账户</strong>
-            <span>可以查看实时遥测、用户、进程、任务队列与节点信息；修改操作仅限管理员。</span>
+            <span>可以查看实时遥测、用户、进程、任务队列与节点信息；可通过“账户安全”修改本人登录密码和 Samba 设置，其他修改操作仅限管理员。</span>
           </div>
         </div>
         <section class="page is-active" id="overviewPage" aria-label="系统总览">
@@ -914,6 +918,39 @@
           </section>
         </section>
 
+        <section class="page" id="docsPage" aria-label="帮助文档" hidden>
+          <section class="users-hero docs-hero">
+            <div>
+              <div class="hero-kicker"><span class="live-dot"></span><span>HELP &amp; DOCUMENTATION</span></div>
+              <h2>帮助文档</h2>
+              <p>浏览和下载代码使用说明与帮助文档，所有登录用户均可查看。</p>
+            </div>
+            <div class="users-hero-actions">
+              <button class="button button-ghost" id="refreshDocsBtn" type="button">
+                <svg class="icon"><use href="#i-refresh"/></svg>
+                刷新列表
+              </button>
+            </div>
+          </section>
+
+          <section class="panel docs-panel">
+            <header class="panel-header docs-panel-header">
+              <div>
+                <div class="eyebrow">DOCUMENT LIBRARY</div>
+                <h2>文档列表 <span class="count-badge" id="docCount">--</span></h2>
+                <p>支持 PDF / Markdown / TXT 在线查看；其他格式可下载后打开。文档存放在服务器 <code>docs</code> 目录。</p>
+              </div>
+              <span class="status-chip" id="docsStatus">读取中</span>
+            </header>
+            <div class="docs-list" id="docsList">
+              <div class="docs-empty">
+                <span class="spinner"></span>
+                <span>正在读取文档目录...</span>
+              </div>
+            </div>
+          </section>
+        </section>
+
         <section class="page" id="powerPage" aria-label="电源管理" hidden>
           <section class="users-hero power-hero">
             <div>
@@ -1072,6 +1109,11 @@
             <small>密码长度不限，留空会自动生成；创建只显示一次</small>
           </div>
         </div>
+        <label class="switch-label samba-option">
+          <input type="checkbox" id="newUserSamba" name="createSamba" checked>
+          <span class="switch"></span>
+          <span>同时创建 Samba 账号（使用相同的初始密码）</span>
+        </label>
         <div class="command-preview">
           <div class="command-preview-title"><svg class="icon"><use href="#i-terminal"/></svg>系统操作预览</div>
           <code>useradd -m -U -s /bin/bash -G &lt;group&gt; &lt;username&gt;</code>
@@ -1080,6 +1122,7 @@
           <code>chmod 2755 /data/scratch/&lt;username&gt;</code>
           <code>chmod -R a+rX /data/scratch/&lt;username&gt;</code>
           <code>usermod -aG &lt;group&gt; &lt;username&gt;</code>
+          <code>smbpasswd -a -s &lt;username&gt;  # 勾选时</code>
         </div>
         <div class="form-error" id="addUserError" hidden></div>
         <div class="modal-actions">
@@ -1180,6 +1223,26 @@
           <svg class="icon"><use href="#i-shield"/></svg>授予管理员
         </button>
       </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="userGroupsModal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="userGroupsTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon"><svg class="icon"><use href="#i-group"/></svg></div>
+      <h2 id="userGroupsTitle">更改用户组</h2>
+      <p class="modal-description">选择该用户加入的共享用户组；仅修改共享组，系统组与私有主组保持不变。</p>
+      <form id="userGroupsForm">
+        <div class="kill-target" id="userGroupsTarget"></div>
+        <div class="group-check-list" id="userGroupsList"></div>
+        <div class="form-error" id="userGroupsError" hidden></div>
+        <div class="modal-actions">
+          <button class="button button-ghost" type="button" data-close-modal>取消</button>
+          <button class="button button-primary" type="submit" id="confirmUserGroupsBtn">
+            <svg class="icon"><use href="#i-group"/></svg>保存用户组
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -1292,38 +1355,173 @@
   </div>
 
   <div class="modal-backdrop" id="passwordModal" hidden>
-    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="passwordModalTitle">
+    <div class="modal modal-md" role="dialog" aria-modal="true" aria-labelledby="passwordModalTitle">
       <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
       <div class="modal-icon"><svg class="icon"><use href="#i-shield"/></svg></div>
-      <h2 id="passwordModalTitle">修改登录密码</h2>
-      <p class="modal-description">修改成功后，所有网页登录会话都会失效，需要重新登录。</p>
-      <form id="passwordForm">
-        <div class="field">
-          <label for="currentPassword">当前密码</label>
-          <input id="currentPassword" type="password" required autocomplete="current-password">
+      <h2 id="passwordModalTitle">账户安全</h2>
+      <p class="modal-description" id="passwordModalDescription">管理当前账户的登录密码与 Samba 文件共享设置。</p>
+
+      <section class="security-section">
+        <div class="security-section-head">
+          <div>
+            <h3>登录密码</h3>
+            <p>修改成功后，当前账户的所有网页登录会话都会失效，需要重新登录。</p>
+          </div>
         </div>
-        <div class="field">
-          <label for="newPassword">新密码</label>
-          <input id="newPassword" type="password" minlength="8" maxlength="256" required autocomplete="new-password">
-          <div class="password-strength"><span id="passwordStrengthBar"></span></div>
-          <small id="passwordStrengthText">至少 8 个字符</small>
+        <form id="passwordForm">
+          <div class="field">
+            <label for="currentPassword">当前登录密码</label>
+            <input id="currentPassword" type="password" required autocomplete="current-password">
+          </div>
+          <div class="field">
+            <label for="newPassword">新登录密码</label>
+            <input id="newPassword" type="password" minlength="8" maxlength="128" required autocomplete="new-password">
+            <div class="password-strength"><span id="passwordStrengthBar"></span></div>
+            <small id="passwordStrengthText">至少 8 个字符</small>
+          </div>
+          <div class="field">
+            <label for="confirmPassword">确认新登录密码</label>
+            <input id="confirmPassword" type="password" minlength="8" maxlength="128" required autocomplete="new-password">
+          </div>
+          <div class="security-option" id="syncSambaPasswordRow" hidden>
+            <label class="switch-label samba-option" for="syncSambaPassword">
+              <input type="checkbox" id="syncSambaPassword" checked>
+              <span class="switch"></span>
+              <span>同时将 Samba 密码同步为相同的新登录密码</span>
+            </label>
+            <small id="syncSambaPasswordHint">更新登录密码时，将 Samba 密码一并设为相同的新密码；Samba 账号启用状态保持不变。</small>
+          </div>
+          <div class="form-error" id="passwordError" hidden></div>
+          <div class="modal-actions">
+            <button class="button button-ghost" type="button" data-close-modal>取消</button>
+            <button class="button button-primary" type="submit" id="savePasswordBtn">
+              <svg class="icon"><use href="#i-shield"/></svg>更新登录密码
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section class="security-section" id="selfSambaSection" hidden>
+        <div class="security-section-head">
+          <div>
+            <h3>Samba 文件共享</h3>
+            <p id="selfSambaHint">正在读取 Samba 状态...</p>
+          </div>
+          <span class="samba-badge" id="selfSambaBadge">读取中</span>
         </div>
-        <div class="field">
-          <label for="confirmPassword">确认新密码</label>
-          <input id="confirmPassword" type="password" minlength="8" maxlength="256" required autocomplete="new-password">
-        </div>
-        <div class="form-error" id="passwordError" hidden></div>
-        <div class="modal-actions">
-          <button class="button button-ghost" type="button" data-close-modal>取消</button>
-          <button class="button button-primary" type="submit" id="savePasswordBtn">
-            <svg class="icon"><use href="#i-shield"/></svg>更新密码
-          </button>
-        </div>
-      </form>
-      <div class="recovery-note">
+        <form id="sambaForm">
+          <div class="field">
+            <label for="sambaCurrentPassword">当前登录密码</label>
+            <input id="sambaCurrentPassword" type="password" required autocomplete="current-password">
+            <small>保存 Samba 设置前需要验证当前登录密码。</small>
+          </div>
+          <label class="switch-label samba-option" for="selfSambaEnabled">
+            <input type="checkbox" id="selfSambaEnabled">
+            <span class="switch"></span>
+            <span id="selfSambaToggleLabel">启用 Samba 账号（文件共享登录）</span>
+          </label>
+          <div class="security-option">
+            <label class="switch-label samba-option" for="selfSambaSameAsLogin">
+              <input type="checkbox" id="selfSambaSameAsLogin" checked>
+              <span class="switch"></span>
+              <span>Samba 密码与当前登录密码一致（无需另设 Samba 密码）</span>
+            </label>
+            <small>默认勾选；将直接使用上方填写的当前登录密码作为 Samba 密码。</small>
+          </div>
+          <div id="selfSambaPasswordFields">
+            <div class="field">
+              <label for="sambaPassword">新 Samba 密码</label>
+              <input id="sambaPassword" type="password" maxlength="128" autocomplete="new-password" placeholder="留空则保持原密码">
+              <small>密码可与登录密码不同；修改密码时填写。</small>
+            </div>
+            <div class="field">
+              <label for="sambaPasswordConfirm">确认新 Samba 密码</label>
+              <input id="sambaPasswordConfirm" type="password" maxlength="128" autocomplete="new-password" placeholder="留空则保持原密码">
+            </div>
+          </div>
+          <div class="form-error" id="sambaError" hidden></div>
+          <div class="modal-actions">
+            <button class="button button-ghost" type="button" data-close-modal>关闭</button>
+            <button class="button button-primary" type="submit" id="saveSambaBtn">
+              <svg class="icon"><use href="#i-shield"/></svg>保存 Samba 设置
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <div class="recovery-note" id="recoveryNote">
         <svg class="icon"><use href="#i-terminal"/></svg>
         <div><strong>忘记密码？</strong><span>在服务器终端执行：</span><code>sudo python3 /root/web_maner/manage.py reset-password</code></div>
       </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="userSecurityModal" hidden>
+    <div class="modal modal-md" role="dialog" aria-modal="true" aria-labelledby="userSecurityTitle">
+      <button class="modal-close" data-close-modal type="button" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      <div class="modal-icon"><svg class="icon"><use href="#i-key"/></svg></div>
+      <h2 id="userSecurityTitle">账户安全管理</h2>
+      <p class="modal-description">可直接重置该用户的登录密码，并管理其 Samba 文件共享账号，无需输入旧密码。</p>
+      <div class="kill-target" id="userSecurityTarget"></div>
+      <form id="userSecurityForm">
+        <section class="security-section">
+          <div class="security-section-head">
+            <div>
+              <h3>登录密码</h3>
+              <p>留空表示不修改；修改后该用户的所有网页登录会话将立即失效。</p>
+            </div>
+          </div>
+          <div class="field">
+            <label for="userLoginPassword">新登录密码</label>
+            <input id="userLoginPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="留空不修改">
+            <small>至少 8 个字符；留空表示保持原密码。</small>
+          </div>
+          <div class="field">
+            <label for="userLoginPasswordConfirm">确认新登录密码</label>
+            <input id="userLoginPasswordConfirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="留空不修改">
+          </div>
+        </section>
+        <section class="security-section" id="userSecuritySambaSection">
+          <div class="security-section-head">
+            <div>
+              <h3>Samba 文件共享</h3>
+              <p id="userSecuritySambaHint">正在读取 Samba 设置...</p>
+            </div>
+            <span class="samba-badge" id="userSecuritySambaBadge">读取中</span>
+          </div>
+          <label class="switch-label samba-option" for="userSecuritySambaEnabled">
+            <input type="checkbox" id="userSecuritySambaEnabled">
+            <span class="switch"></span>
+            <span id="userSecuritySambaToggleLabel">启用 Samba 账号（文件共享登录）</span>
+          </label>
+          <div class="security-option" id="userSambaLinkOption">
+            <label class="switch-label samba-option" for="userSambaLinksLogin">
+              <input type="checkbox" id="userSambaLinksLogin" checked>
+              <span class="switch"></span>
+              <span>Samba 密码与新登录密码一致（无需另设 Samba 密码）</span>
+            </label>
+            <small>默认勾选；填写新登录密码时会同时设置 Samba 密码，仅调整启用开关时可不填。</small>
+          </div>
+          <div id="userSambaPasswordFields">
+            <div class="field">
+              <label for="userSambaPassword">新 Samba 密码</label>
+              <input id="userSambaPassword" type="password" maxlength="128" autocomplete="new-password" placeholder="留空则不修改 Samba 密码">
+              <small>密码可与登录密码不同；修改密码时填写。</small>
+            </div>
+            <div class="field">
+              <label for="userSambaPasswordConfirm">确认新 Samba 密码</label>
+              <input id="userSambaPasswordConfirm" type="password" maxlength="128" autocomplete="new-password" placeholder="留空则不修改 Samba 密码">
+            </div>
+          </div>
+        </section>
+        <div class="form-error" id="userSecurityError" hidden></div>
+        <div class="modal-actions">
+          <button class="button button-ghost" type="button" data-close-modal>取消</button>
+          <button class="button button-primary" type="submit" id="saveUserSecurityBtn">
+            <svg class="icon"><use href="#i-key"/></svg>保存账户设置
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 

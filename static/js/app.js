@@ -43,19 +43,29 @@
     computePending: false,
     netWaitPending: false,
     adminTarget: null,
+    adminSecurityTarget: null,
+    selfSecurity: null,
+    groupTarget: null,
     slurm: null,
     slurmPromise: null,
     slurmLoadedAt: 0,
     slurmSearch: "",
     cancelJobTarget: null,
+    docs: null,
+    docsPromise: null,
+    docsLoadedAt: 0,
   };
 
   const ACTION_LABELS = {
     "auth.login": "账户登录",
     "auth.password": "修改登录密码",
+    "account.samba": "修改 Samba 设置",
     "user.create": "创建 Linux 用户",
     "user.delete": "删除 Linux 用户",
+    "user.password": "重置登录密码",
+    "user.samba": "调整 Samba 设置",
     "user.admin": "调整管理员权限",
+    "user.groups": "调整共享用户组",
     "group.create": "创建用户组",
     "group.delete": "删除用户组",
     "process.signal": "终止进程",
@@ -222,9 +232,7 @@
     const readonlyBanner = $("#readonlyBanner");
     if (readonlyBanner) readonlyBanner.hidden = isAdmin;
     const navSecurity = $("#navSecurityBtn");
-    if (navSecurity) navSecurity.hidden = !builtin;
-    const topSettings = $("#topSettingsBtn");
-    if (topSettings) topSettings.hidden = !builtin;
+    if (navSecurity) navSecurity.hidden = false;
     if (state.session.isDefaultPassword && builtin && !state.defaultBannerDismissed) {
       $("#defaultPasswordBanner").hidden = false;
     }
@@ -2253,6 +2261,13 @@
     if (updated) updated.title = data.usageCalculatedAt ? formatDateTime(data.usageCalculatedAt) : "首次磁盘扫描可能需要数分钟";
   }
 
+  function userDisplayGroups(user) {
+    const username = String(user.username || "").toLowerCase();
+    return (user.groups || []).filter(
+      (group) => String(group || "").toLowerCase() !== username
+    );
+  }
+
   function renderUsers() {
     const body = $("#usersTableBody");
     if (!body || !state.users) return;
@@ -2264,7 +2279,7 @@
       return (
         user.username.toLowerCase().includes(query) ||
         String(user.fullName || "").toLowerCase().includes(query) ||
-        user.groups.some((group) => group.toLowerCase().includes(query)) ||
+        userDisplayGroups(user).some((group) => group.toLowerCase().includes(query)) ||
         String(user.uid).includes(query)
       );
     });
@@ -2281,15 +2296,20 @@
         const cpu = Number(stats.cpu ?? user.cpu) || 0;
         const memoryBytes = Number(stats.memoryBytes ?? user.memoryBytes) || 0;
         const processes = Number(stats.processes ?? user.processes) || 0;
-        const groupChips = user.groups
-          .slice(0, 2)
-          .map(
-            (group, index) =>
-              `<span class="group-chip ${index === 0 ? "is-primary" : ""}" title="${escapeHtml(group)}">${escapeHtml(group)}</span>`
-          )
-          .join("");
+        const displayGroups = userDisplayGroups(user);
+        const groupChips = displayGroups.length
+          ? displayGroups
+              .slice(0, 2)
+              .map(
+                (group) =>
+                  `<span class="group-chip ${group === user.primaryGroup ? "is-primary" : ""}" title="${escapeHtml(group)}">${escapeHtml(group)}</span>`
+              )
+              .join("")
+          : `<span class="group-more">—</span>`;
         const extraGroups =
-          user.groups.length > 2 ? `<span class="group-more">+${user.groups.length - 2}</span>` : "";
+          displayGroups.length > 2
+            ? `<span class="group-more">+${displayGroups.length - 2}</span>`
+            : "";
         const diskTotal =
           user.homeBytes == null ? null : Number(user.homeBytes) + Number(user.scratchBytes || 0);
         const online = Boolean(user.online);
@@ -2308,8 +2328,45 @@
           : user.isAdmin
             ? `<span class="role-tag is-admin">管理员</span>`
             : `<span class="role-tag">只读</span>`;
+        const sambaAvailable = Boolean(state.users && state.users.sambaAvailable);
+        const sambaEnabled = Boolean(user.sambaEnabled);
+        const sambaExists = Boolean(user.sambaExists);
+        const sambaTitle = sambaEnabled
+          ? "Samba 账号已启用"
+          : sambaExists
+            ? "Samba 账号已禁用"
+            : "尚未创建 Samba 账号";
+        const sambaTag =
+          !user.isBuiltinAdmin && sambaAvailable
+            ? `<span class="samba-tag ${sambaEnabled ? "is-enabled" : sambaExists ? "is-disabled" : ""}" title="${sambaTitle}">${sambaEnabled ? "SMB 开" : sambaExists ? "SMB 关" : "无 SMB"}</span>`
+            : "";
+        const selfRow = Boolean(state.session && state.session.username === user.username);
+        const canManageSecurity = canManage && !user.isBuiltinAdmin && !user.isSystem;
+        const securityButton = canManageSecurity
+          ? `<button class="row-action row-security" type="button"
+               data-user-security="${escapeHtml(user.username)}"
+               title="管理登录密码与 Samba 设置"
+               aria-label="管理登录密码与 Samba 设置">
+               <svg class="icon"><use href="#i-key"/></svg>
+             </button>`
+          : selfRow && !user.isBuiltinAdmin && !user.isSystem
+            ? `<button class="row-action row-security" type="button"
+                 data-self-security="${escapeHtml(user.username)}"
+                 title="修改我的登录密码与 Samba 设置"
+                 aria-label="修改我的登录密码与 Samba 设置">
+                 <svg class="icon"><use href="#i-key"/></svg>
+               </button>`
+            : "";
+        const groupsButton = protectedUser
+          ? ""
+          : `<button class="row-action" type="button"
+               data-edit-groups="${escapeHtml(user.username)}"
+               title="更改共享用户组"
+               aria-label="更改共享用户组">
+               <svg class="icon"><use href="#i-group"/></svg>
+             </button>`;
         const actions = canManage
-          ? `${user.isBuiltinAdmin
+          ? `${securityButton}${groupsButton}${user.isBuiltinAdmin
               ? ""
               : `<button class="row-action row-admin ${user.isAdmin ? "is-admin" : ""}" type="button"
                    data-admin-user="${escapeHtml(user.username)}"
@@ -2324,14 +2381,14 @@
                aria-label="${escapeHtml(deleteTitle)}">
                <svg class="icon"><use href="#${protectedUser ? "i-lock" : "i-trash"}"/></svg>
              </button>`
-          : `<span class="row-readonly">只读</span>`;
+          : securityButton || `<span class="row-readonly">只读</span>`;
         return `
           <tr data-uid="${user.uid}">
             <td>
               <div class="user-cell">
                 <div class="avatar avatar-md" style="${avatarColors}">${escapeHtml(user.username.charAt(0))}</div>
                 <div class="user-cell-copy">
-                  <strong>${escapeHtml(user.fullName || user.username)}${user.isSystem ? ' <span class="system-account-tag">SYS</span>' : ""} ${roleBadge} <span class="user-status-dot ${online ? "is-online" : ""}"></span></strong>
+                  <strong>${escapeHtml(user.fullName || user.username)}${user.isSystem ? ' <span class="system-account-tag">SYS</span>' : ""} ${roleBadge}${sambaTag ? ` ${sambaTag}` : ""} <span class="user-status-dot ${online ? "is-online" : ""}"></span></strong>
                   <span>${escapeHtml(user.username)} · UID ${user.uid}</span>
                 </div>
               </div>
@@ -2368,7 +2425,10 @@
   function renderGroups() {
     const container = $("#groupList");
     if (!container || !state.users) return;
-    const groups = state.users.groups || [];
+    const preferred = state.users.defaultGroup;
+    const groups = (state.users.groups || []).filter(
+      (group) => group.name === preferred || !group.isPrivate
+    );
     setText("#groupCountBadge", `${groups.length}`);
     if (!groups.length) {
       container.innerHTML = `<div class="empty-state"><svg class="icon"><use href="#i-group"/></svg>暂无用户组</div>`;
@@ -2473,20 +2533,28 @@
       .join("");
   }
 
+  function sharedGroupOptions() {
+    const groups = (state.users && state.users.groups) || [];
+    const preferred = state.users && state.users.defaultGroup;
+    return groups.filter(
+      (group) => group.name === preferred || (!group.isSystem && !group.isPrivate)
+    );
+  }
+
   function populateGroupSelect() {
     const select = $("#newUserGroup");
     if (!select || !state.users) return;
-    const groups = state.users.groups || [];
-    const shared = groups.filter((group) => !group.isSystem);
-    const available = shared.length ? shared : groups;
-    const previous = select.value;
-    select.innerHTML = available
-      .map(
-        (group) =>
-          `<option value="${escapeHtml(group.name)}">${escapeHtml(group.name)} · GID ${group.gid}</option>`
-      )
-      .join("");
     const preferred = state.users.defaultGroup;
+    const available = sharedGroupOptions();
+    const previous = select.value;
+    select.innerHTML = available.length
+      ? available
+          .map(
+            (group) =>
+              `<option value="${escapeHtml(group.name)}">${escapeHtml(group.name)} · GID ${group.gid}</option>`
+          )
+          .join("")
+      : `<option value="">没有可用的共享用户组</option>`;
     if (preferred && available.some((group) => group.name === preferred)) {
       select.value = preferred;
     } else if (previous && available.some((group) => group.name === previous)) {
@@ -2503,6 +2571,8 @@
     form.hidden = false;
     result.hidden = true;
     $("#addUserError").hidden = true;
+    const sambaBox = $("#newUserSamba");
+    if (sambaBox) sambaBox.checked = true;
     state.lastCreatedPassword = "";
     openModal("addUserModal");
     const select = $("#newUserGroup");
@@ -2525,11 +2595,13 @@
     errorBox.hidden = true;
     const formData = new FormData(form);
     const password = String(formData.get("password") || "");
+    const sambaBox = $("#newUserSamba");
     const payload = {
       username: String(formData.get("username") || "").trim(),
       fullName: String(formData.get("fullName") || "").trim(),
       group: String(formData.get("group") || ""),
       password: password || null,
+      createSamba: sambaBox ? sambaBox.checked : true,
     };
     if (!payload.username || !payload.group) {
       showFormError(errorBox, "请填写用户名并选择用户组");
@@ -2550,7 +2622,7 @@
       setText(
         "#userCreatedMessage",
         result.partial
-          ? "账户已创建，但部分共享目录设置失败，请检查警告。"
+          ? "账户已创建，但部分配置未完全成功，请检查警告。"
           : "请妥善保存初始密码，此信息不会再次显示。"
       );
       const warnings = $("#createdWarnings");
@@ -2700,6 +2772,275 @@
     button.className = `button ${granting ? "button-primary" : "button-danger"}`;
     button.innerHTML = `<svg class="icon"><use href="#i-shield"/></svg>${granting ? "授予管理员" : "收回权限"}`;
     openModal("adminRoleModal");
+  }
+
+  function openUserGroupsModal(username) {
+    if (!requireAdmin()) return;
+    const user = ((state.users && state.users.users) || []).find(
+      (item) => item.username === username
+    );
+    if (!user || user.protected || user.isSystem) return;
+    const options = sharedGroupOptions();
+    state.groupTarget = { username: user.username };
+    $("#userGroupsTarget").innerHTML = `
+      <div class="kill-target-glyph">${escapeHtml(String(user.username).charAt(0).toUpperCase())}</div>
+      <div class="kill-target-copy">
+        <strong>${escapeHtml(user.username)}</strong>
+        <span>UID ${user.uid} · 主组 ${escapeHtml(user.primaryGroup || "-")}</span>
+      </div>`;
+    const current = new Set(user.groups || []);
+    const list = $("#userGroupsList");
+    list.innerHTML = options.length
+      ? options
+          .map((group) => {
+            const checked = current.has(group.name) ? " checked" : "";
+            const isPrimary = user.primaryGroup === group.name;
+            const locked = isPrimary ? ' disabled data-primary="true"' : "";
+            return `<label class="group-check-item">
+              <input type="checkbox" value="${escapeHtml(group.name)}"${checked}${locked}>
+              <span>${escapeHtml(group.name)}${isPrimary ? ' <em class="group-primary-tag">主组</em>' : ""}</span>
+              <small>GID ${group.gid} · ${group.memberCount} 人</small>
+            </label>`;
+          })
+          .join("")
+      : `<div class="empty-state"><svg class="icon"><use href="#i-group"/></svg>没有可设置的共享用户组</div>`;
+    $("#userGroupsError").hidden = true;
+    openModal("userGroupsModal");
+  }
+
+  function applyUserSambaLinksLoginState() {
+    const target = state.adminSecurityTarget || {};
+    const available = Boolean(target.sambaAvailable);
+    const checkbox = $("#userSambaLinksLogin");
+    const option = $("#userSambaLinkOption");
+    if (option) option.hidden = !available;
+    if (!checkbox) return;
+    checkbox.disabled = !available;
+    if (!available) checkbox.checked = false;
+    const linked = available && checkbox.checked;
+    const fields = $("#userSambaPasswordFields");
+    if (fields) fields.hidden = linked;
+    ["#userSambaPassword", "#userSambaPasswordConfirm"].forEach((selector) => {
+      const input = $(selector);
+      if (!input) return;
+      input.disabled = !available || linked;
+      if (linked) input.value = "";
+    });
+  }
+
+  function openUserSecurityModal(username) {
+    if (!requireAdmin()) return;
+    const user = ((state.users && state.users.users) || []).find(
+      (item) => item.username === username
+    );
+    if (!user || user.isBuiltinAdmin || user.isSystem) return;
+    const sambaAvailable = Boolean(state.users && state.users.sambaAvailable);
+    const sambaExists = Boolean(user.sambaExists);
+    const sambaEnabled = Boolean(user.sambaEnabled);
+    state.adminSecurityTarget = {
+      username: user.username,
+      sambaAvailable,
+      sambaExists,
+      sambaEnabled,
+    };
+    const form = $("#userSecurityForm");
+    form.reset();
+    $("#userSecurityError").hidden = true;
+    $("#userLoginPassword").disabled = false;
+    $("#userLoginPasswordConfirm").disabled = false;
+    $("#userSecurityTarget").innerHTML = `
+      <div class="kill-target-glyph">${escapeHtml(String(user.username).charAt(0).toUpperCase())}</div>
+      <div class="kill-target-copy">
+        <strong>${escapeHtml(user.username)}</strong>
+        <span>UID ${user.uid} · ${escapeHtml(user.fullName || user.username)} · ${escapeHtml(user.shell || "-")}</span>
+      </div>`;
+    const badge = $("#userSecuritySambaBadge");
+    if (badge) {
+      badge.textContent = !sambaAvailable
+        ? "不可用"
+        : sambaEnabled
+          ? "已启用"
+          : sambaExists
+            ? "已禁用"
+            : "未创建";
+      badge.className = `samba-badge ${
+        sambaEnabled
+          ? "is-enabled"
+          : sambaExists
+            ? "is-disabled"
+            : sambaAvailable
+              ? ""
+              : "is-unavailable"
+      }`;
+    }
+    const toggle = $("#userSecuritySambaEnabled");
+    if (toggle) {
+      toggle.checked = sambaExists ? sambaEnabled : true;
+      toggle.disabled = !sambaAvailable;
+    }
+    applyUserSambaLinksLoginState();
+    setText(
+      "#userSecuritySambaHint",
+      !sambaAvailable
+        ? "未检测到 Samba，无法管理 SMB 账号。"
+        : sambaExists
+          ? sambaEnabled
+            ? "当前 Samba 账号已启用。关闭开关可禁止该账号使用文件共享。"
+            : "当前 Samba 账号已禁用。打开开关可重新启用，或设置新的 Samba 密码。"
+          : "当前未创建 Samba 账号。填写 Samba 密码并保持开关打开即可创建，也可直接勾选与登录密码一致。"
+    );
+    setText(
+      "#userSecuritySambaToggleLabel",
+      sambaExists ? "启用 Samba 账号（文件共享登录）" : "创建并启用 Samba 账号"
+    );
+    openModal("userSecurityModal");
+  }
+
+  async function submitUserSecurity(event) {
+    event.preventDefault();
+    const target = state.adminSecurityTarget;
+    if (!target) return;
+    const button = $("#saveUserSecurityBtn");
+    const errorBox = $("#userSecurityError");
+    errorBox.hidden = true;
+    const loginPassword = $("#userLoginPassword").value;
+    const loginConfirm = $("#userLoginPasswordConfirm").value;
+    const linkChecked = target.sambaAvailable && Boolean($("#userSambaLinksLogin").checked);
+    const linkLogin = linkChecked && Boolean(loginPassword);
+    const sambaPassword = linkChecked ? "" : $("#userSambaPassword").value;
+    const sambaConfirm = linkChecked ? "" : $("#userSambaPasswordConfirm").value;
+    const sambaEnabled = $("#userSecuritySambaEnabled").checked;
+    const payload = { username: target.username };
+    if (loginPassword || loginConfirm) {
+      if (loginPassword !== loginConfirm) {
+        showFormError(errorBox, "两次输入的新登录密码不一致");
+        return;
+      }
+      if (loginPassword.length < 8) {
+        showFormError(errorBox, "新登录密码至少需要 8 个字符");
+        return;
+      }
+      payload.password = loginPassword;
+    }
+    if (target.sambaAvailable) {
+      if (linkLogin) {
+        if (!target.sambaExists && !sambaEnabled) {
+          showFormError(errorBox, "创建 Samba 账号时需要保持开关启用");
+          return;
+        }
+        payload.sambaUseLoginPassword = true;
+        payload.sambaEnabled = target.sambaExists ? sambaEnabled : true;
+      } else if (linkChecked) {
+        if (!target.sambaExists) {
+          if (sambaEnabled) {
+            showFormError(
+              errorBox,
+              "创建 Samba 账号时需要填写新登录密码，或取消勾选后单独设置 Samba 密码"
+            );
+            return;
+          }
+        } else if (sambaEnabled !== target.sambaEnabled) {
+          payload.sambaEnabled = sambaEnabled;
+        }
+      } else {
+        if (sambaPassword || sambaConfirm) {
+          if (sambaPassword !== sambaConfirm) {
+            showFormError(errorBox, "两次输入的新 Samba 密码不一致");
+            return;
+          }
+          payload.sambaPassword = sambaPassword;
+        }
+        if (!target.sambaExists) {
+          if (payload.sambaPassword) {
+            if (!sambaEnabled) {
+              showFormError(errorBox, "创建 Samba 账号时需要保持开关启用");
+              return;
+            }
+            payload.sambaEnabled = true;
+          }
+        } else if (payload.sambaPassword || sambaEnabled !== target.sambaEnabled) {
+          payload.sambaEnabled = sambaEnabled;
+        }
+      }
+    }
+    if (
+      !payload.password &&
+      !payload.sambaPassword &&
+      !payload.sambaUseLoginPassword &&
+      payload.sambaEnabled === undefined
+    ) {
+      showFormError(errorBox, "请至少填写一项需要修改的设置");
+      return;
+    }
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.classList.add("is-loading");
+    button.innerHTML = `<span class="spinner"></span>保存中...`;
+    try {
+      const result = await api("/api/users/security", {
+        method: "POST",
+        body: payload,
+      });
+      closeModal("userSecurityModal");
+      state.adminSecurityTarget = null;
+      if (result.requiresLogin) {
+        showToast(
+          "账户设置已更新",
+          result.message || "登录密码已更新，请重新登录",
+          "success",
+          2400
+        );
+        window.setTimeout(() => window.location.replace("/login"), 1000);
+        return;
+      }
+      showToast("账户设置已更新", result.message || "设置已保存", "success", 4200);
+      await ensureUsers(true).catch(() => {});
+      loadAudit(true);
+    } catch (error) {
+      if (error.data && error.data.requiresLogin) {
+        showToast("部分设置已生效", "登录密码已更新，请重新登录", "warning", 2600);
+        window.setTimeout(() => window.location.replace("/login"), 1000);
+        return;
+      }
+      showFormError(errorBox, error.message);
+    } finally {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+      button.innerHTML = original;
+    }
+  }
+
+  async function submitUserGroups(event) {
+    event.preventDefault();
+    const target = state.groupTarget;
+    if (!target) return;
+    const button = $("#confirmUserGroupsBtn");
+    const errorBox = $("#userGroupsError");
+    errorBox.hidden = true;
+    const groups = $$("#userGroupsList input[type=checkbox]")
+      .filter((input) => input.checked || input.dataset.primary === "true")
+      .map((input) => input.value);
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.classList.add("is-loading");
+    button.innerHTML = `<span class="spinner"></span>正在保存...`;
+    try {
+      const result = await api("/api/users/groups", {
+        method: "POST",
+        body: { username: target.username, groups },
+      });
+      closeModal("userGroupsModal");
+      state.groupTarget = null;
+      showToast("用户组已更新", result.message, "success", 4200);
+      await ensureUsers(true).catch(() => {});
+      loadAudit(true);
+    } catch (error) {
+      showFormError(errorBox, error.message);
+    } finally {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+      button.innerHTML = original;
+    }
   }
 
   async function submitAdminRole() {
@@ -2911,6 +3252,10 @@
     const currentPassword = $("#currentPassword").value;
     const newPassword = $("#newPassword").value;
     const confirmPassword = $("#confirmPassword").value;
+    const syncCheckbox = $("#syncSambaPassword");
+    const syncSamba =
+      Boolean(syncCheckbox && syncCheckbox.checked) &&
+      !(state.session && state.session.isBuiltinAdmin);
     if (newPassword !== confirmPassword) {
       showFormError(errorBox, "两次输入的新密码不一致");
       return;
@@ -2924,13 +3269,97 @@
     button.classList.add("is-loading");
     button.innerHTML = `<span class="spinner"></span>更新中...`;
     try {
-      await api("/api/auth/password", {
+      const result = await api("/api/auth/password", {
         method: "POST",
-        body: { currentPassword, newPassword },
+        body: { currentPassword, newPassword, syncSamba },
       });
       closeModal("passwordModal");
-      showToast("密码已更新", "所有会话已失效，即将返回登录页", "success", 2200);
+      state.selfSecurity = null;
+      showToast(
+        "登录密码已更新",
+        result.message || "所有会话已失效，即将返回登录页",
+        "success",
+        2400
+      );
       window.setTimeout(() => window.location.replace("/login"), 1000);
+    } catch (error) {
+      if (error.data && error.data.requiresLogin) {
+        closeModal("passwordModal");
+        state.selfSecurity = null;
+        showToast(
+          "登录密码已更新",
+          error.message || "Samba 密码同步失败，请重新登录",
+          "warning",
+          3000
+        );
+        window.setTimeout(() => window.location.replace("/login"), 1400);
+        return;
+      }
+      showFormError(errorBox, error.message);
+    } finally {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+      button.innerHTML = original;
+    }
+  }
+
+  async function submitSamba(event) {
+    event.preventDefault();
+    const button = $("#saveSambaBtn");
+    const errorBox = $("#sambaError");
+    if (errorBox) errorBox.hidden = true;
+    const security = state.selfSecurity || {};
+    if (!security.sambaAvailable) {
+      showFormError(errorBox, "未安装 Samba，无法管理 SMB 账号");
+      return;
+    }
+    const currentPassword = $("#sambaCurrentPassword").value;
+    const sambaEnabled = $("#selfSambaEnabled").checked;
+    const sameAsLogin = Boolean($("#selfSambaSameAsLogin").checked);
+    const sambaPassword = sameAsLogin ? "" : $("#sambaPassword").value;
+    const sambaConfirm = sameAsLogin ? "" : $("#sambaPasswordConfirm").value;
+    if (!currentPassword) {
+      showFormError(errorBox, "请输入当前登录密码");
+      return;
+    }
+    if (!sameAsLogin && sambaPassword !== sambaConfirm) {
+      showFormError(errorBox, "两次输入的新 Samba 密码不一致");
+      return;
+    }
+    const effectiveSambaPassword = sameAsLogin ? currentPassword : sambaPassword;
+    const exists = Boolean(security.sambaExists);
+    const enabled = Boolean(security.sambaEnabled);
+    if (!exists && !effectiveSambaPassword) {
+      showFormError(errorBox, "当前未创建 Samba 账号，请填写 Samba 密码或勾选与登录密码一致");
+      return;
+    }
+    if (!exists && !sambaEnabled) {
+      showFormError(errorBox, "尚未创建 Samba 账号，请保持开关启用并设置 Samba 密码");
+      return;
+    }
+    if (exists && sambaEnabled === enabled && !effectiveSambaPassword) {
+      showFormError(errorBox, "Samba 设置没有变化");
+      return;
+    }
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.classList.add("is-loading");
+    button.innerHTML = `<span class="spinner"></span>保存中...`;
+    try {
+      const result = await api("/api/account/samba", {
+        method: "POST",
+        body: {
+          currentPassword,
+          sambaEnabled,
+          sambaPassword: sameAsLogin ? null : sambaPassword || null,
+          useLoginPassword: sameAsLogin,
+        },
+      });
+      closeModal("passwordModal");
+      state.selfSecurity = null;
+      showToast("Samba 设置已更新", result.message || "设置已保存", "success", 4200);
+      await ensureUsers(true).catch(() => {});
+      loadAudit(true);
     } catch (error) {
       showFormError(errorBox, error.message);
     } finally {
@@ -3147,17 +3576,110 @@
     return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
   }
 
+  /* -------------------------------------------------------------- help docs */
+  async function loadDocs(notify = false) {
+    if (state.docsPromise) return state.docsPromise;
+    state.docsPromise = api("/api/docs")
+      .then((result) => {
+        state.docs = result.data || { docs: [] };
+        state.docsLoadedAt = Date.now();
+        renderDocs();
+        if (notify) {
+          const count = Array.isArray(state.docs.docs) ? state.docs.docs.length : 0;
+          showToast("文档列表已刷新", `共 ${count} 份帮助文档`, "success", 2400);
+        }
+        return state.docs;
+      })
+      .catch((error) => {
+        if (error.status !== 401) {
+          renderDocsError(error.message);
+          if (notify) showToast("读取文档失败", error.message, "error");
+        }
+        throw error;
+      })
+      .finally(() => {
+        state.docsPromise = null;
+      });
+    return state.docsPromise;
+  }
+
+  function renderDocs() {
+    const docs = state.docs && Array.isArray(state.docs.docs) ? state.docs.docs : [];
+    const list = $("#docsList");
+    setText("#docCount", docs.length);
+    const status = $("#docsStatus");
+    if (status) {
+      status.className = docs.length ? "status-chip status-chip-green" : "status-chip";
+      status.textContent = docs.length ? `${docs.length} 份文档` : "暂无文档";
+    }
+    if (!list) return;
+    if (!docs.length) {
+      list.innerHTML = `
+        <div class="docs-empty">
+          <svg class="icon"><use href="#i-book"/></svg>
+          <strong>暂无帮助文档</strong>
+          <span>请将文档放入服务器的 docs 目录后点击刷新列表。</span>
+        </div>`;
+      return;
+    }
+    list.innerHTML = docs.map((doc) => {
+      const name = String(doc.name || "");
+      const safeName = escapeHtml(name);
+      const encodedName = encodeURIComponent(name);
+      const extension = String(doc.extension || "").toLowerCase();
+      const viewButton = doc.viewable
+        ? `<a class="button button-primary button-small" href="/api/docs/file?name=${encodedName}&amp;inline=1" target="_blank" rel="noopener">
+             <svg class="icon"><use href="#i-book"/></svg>查看
+           </a>`
+        : "";
+      const downloadButton = `<a class="button button-ghost button-small" href="/api/docs/file?name=${encodedName}&amp;download=1" download="${safeName}">
+           <svg class="icon"><use href="#i-download"/></svg>下载
+         </a>`;
+      return `
+        <article class="doc-row">
+          <div class="doc-icon"><svg class="icon"><use href="#i-book"/></svg></div>
+          <div class="doc-copy">
+            <strong title="${safeName}">${safeName}</strong>
+            <div class="doc-meta">
+              <span class="doc-badge">${escapeHtml(extension || "file")}</span>
+              <span>${escapeHtml(formatBytes(doc.size))}</span>
+              <span>更新于 ${escapeHtml(formatDateTime(doc.modified))}</span>
+              <span>${doc.viewable ? "支持在线查看" : "请下载后查看"}</span>
+            </div>
+          </div>
+          <div class="doc-actions">${viewButton}${downloadButton}</div>
+        </article>`;
+    }).join("");
+  }
+
+  function renderDocsError(message) {
+    setText("#docCount", "--");
+    const status = $("#docsStatus");
+    if (status) {
+      status.className = "status-chip status-chip-danger";
+      status.textContent = "读取失败";
+    }
+    const list = $("#docsList");
+    if (!list) return;
+    list.innerHTML = `
+      <div class="docs-empty">
+        <svg class="icon"><use href="#i-alert"/></svg>
+        <strong>读取文档失败</strong>
+        <span>${escapeHtml(message || "请稍后重试")}</span>
+      </div>`;
+  }
+
   /* -------------------------------------------------------------- navigation */
   function applyPageFromHash() {
     const hash = (window.location.hash || "").replace("#", "");
     setPage(
-      ["users", "power", "remotes", "jobs"].includes(hash) ? hash : "overview",
+      ["users", "power", "remotes", "jobs", "docs"].includes(hash) ? hash : "overview",
       false
     );
   }
 
   function setPage(page, updateHash = true) {
-    const target = ["users", "power", "remotes", "jobs"].includes(page)
+    const target = ["users", "power", "remotes", "jobs", "docs"].includes(page)
       ? page
       : "overview";
     state.currentPage = target;
@@ -3169,16 +3691,19 @@
     const power = $("#powerPage");
     const remotes = $("#remotesPage");
     const jobs = $("#jobsPage");
+    const docs = $("#docsPage");
     if (overview) overview.hidden = target !== "overview";
     if (users) users.hidden = target !== "users";
     if (power) power.hidden = target !== "power";
     if (remotes) remotes.hidden = target !== "remotes";
     if (jobs) jobs.hidden = target !== "jobs";
+    if (docs) docs.hidden = target !== "docs";
     const titles = {
       overview: "系统总览",
       users: "用户与权限",
       remotes: "远端节点",
       jobs: "任务队列",
+      docs: "帮助文档",
       power: "电源管理",
     };
     setText("#pageTitle", titles[target]);
@@ -3198,6 +3723,8 @@
       loadRemotePage();
     } else if (target === "jobs") {
       loadSlurm();
+    } else if (target === "docs") {
+      loadDocs().catch(() => {});
     } else {
       loadSlurm();
       window.requestAnimationFrame(drawCharts);
@@ -3244,21 +3771,152 @@
     return true;
   }
 
-  function openPasswordModal() {
-    if (!state.session || !state.session.isBuiltinAdmin) {
-      showToast(
-        "系统账户",
-        "系统账户请使用服务器终端的 passwd 命令修改密码",
-        "warning",
-        5200
+  function applySelfSambaLinkState() {
+    const security = state.selfSecurity || {};
+    const available = Boolean(security.sambaAvailable);
+    const checkbox = $("#selfSambaSameAsLogin");
+    if (!checkbox) return;
+    checkbox.disabled = !available;
+    if (!available) checkbox.checked = false;
+    const linked = available && checkbox.checked;
+    const fields = $("#selfSambaPasswordFields");
+    if (fields) fields.hidden = linked;
+    ["#sambaPassword", "#sambaPasswordConfirm"].forEach((selector) => {
+      const input = $(selector);
+      if (!input) return;
+      input.disabled = !available || linked;
+      if (linked) input.value = "";
+    });
+  }
+
+  function applySelfSyncSambaOption() {
+    const security = state.selfSecurity || {};
+    const available = Boolean(security.sambaAvailable);
+    const exists = Boolean(security.sambaExists);
+    const enabled = Boolean(security.sambaEnabled);
+    const row = $("#syncSambaPasswordRow");
+    const visible = available && exists;
+    if (row) row.hidden = !visible;
+    const checkbox = $("#syncSambaPassword");
+    if (checkbox && !visible) checkbox.checked = false;
+    if (visible) {
+      setText(
+        "#syncSambaPasswordHint",
+        enabled
+          ? "更新登录密码时，将 Samba 密码一并设为相同的新密码；Samba 账号启用状态保持不变。"
+          : "更新登录密码时，将 Samba 密码一并设为相同的新密码；Samba 账号仍保持禁用。"
       );
+    }
+  }
+
+  function applySelfSecurity() {
+    const security = state.selfSecurity || {};
+    const available = Boolean(security.sambaAvailable);
+    const exists = Boolean(security.sambaExists);
+    const enabled = Boolean(security.sambaEnabled);
+    const badge = $("#selfSambaBadge");
+    if (badge) {
+      badge.textContent = !available
+        ? "不可用"
+        : enabled
+          ? "已启用"
+          : exists
+            ? "已禁用"
+            : "未创建";
+      badge.className = `samba-badge ${
+        enabled
+          ? "is-enabled"
+          : exists
+            ? "is-disabled"
+            : available
+              ? ""
+              : "is-unavailable"
+      }`;
+    }
+    const toggle = $("#selfSambaEnabled");
+    if (toggle) {
+      toggle.checked = exists ? enabled : true;
+      toggle.disabled = !available;
+    }
+    const currentInput = $("#sambaCurrentPassword");
+    if (currentInput) currentInput.disabled = !available;
+    applySelfSambaLinkState();
+    applySelfSyncSambaOption();
+    const saveButton = $("#saveSambaBtn");
+    if (saveButton) saveButton.disabled = !available;
+    setText(
+      "#selfSambaToggleLabel",
+      exists ? "启用 Samba 账号（文件共享登录）" : "创建并启用 Samba 账号"
+    );
+    setText(
+      "#selfSambaHint",
+      !available
+        ? "未检测到 Samba，无法管理 SMB 账号。"
+        : exists
+          ? enabled
+            ? "当前 Samba 账号已启用，可通过文件共享客户端使用该账号登录。"
+            : "当前 Samba 账号已禁用，打开开关即可重新启用。"
+          : "当前未创建 Samba 账号，填写 Samba 密码或勾选与登录密码一致并保持开关打开即可创建。"
+    );
+  }
+
+  async function openPasswordModal() {
+    if (!state.session) return;
+    const builtin = Boolean(state.session.isBuiltinAdmin);
+    setText("#passwordModalTitle", "账户安全");
+    setText(
+      "#passwordModalDescription",
+      builtin
+        ? "修改内置管理员的登录密码。"
+        : "管理当前账户的登录密码与 Samba 文件共享设置。"
+    );
+    const sambaSection = $("#selfSambaSection");
+    if (sambaSection) sambaSection.hidden = builtin;
+    const recovery = $("#recoveryNote");
+    if (recovery) recovery.hidden = !builtin;
+    const form = $("#passwordForm");
+    if (form) form.reset();
+    const errorBox = $("#passwordError");
+    if (errorBox) errorBox.hidden = true;
+    const syncRow = $("#syncSambaPasswordRow");
+    if (syncRow) syncRow.hidden = true;
+    updatePasswordStrength();
+    if (builtin) {
+      state.selfSecurity = null;
+      openModal("passwordModal");
       return;
     }
-    const form = $("#passwordForm");
-    form.reset();
-    $("#passwordError").hidden = true;
-    updatePasswordStrength();
+    const sambaForm = $("#sambaForm");
+    if (sambaForm) sambaForm.reset();
+    const sambaError = $("#sambaError");
+    if (sambaError) sambaError.hidden = true;
+    const selfSame = $("#selfSambaSameAsLogin");
+    if (selfSame) {
+      selfSame.checked = true;
+      selfSame.disabled = true;
+    }
+    const selfFields = $("#selfSambaPasswordFields");
+    if (selfFields) selfFields.hidden = false;
+    ["#sambaCurrentPassword", "#sambaPassword", "#sambaPasswordConfirm"].forEach((selector) => {
+      const input = $(selector);
+      if (input) input.disabled = true;
+    });
+    state.selfSecurity = null;
+    const badge = $("#selfSambaBadge");
+    if (badge) {
+      badge.textContent = "读取中";
+      badge.className = "samba-badge is-unavailable";
+    }
+    setText("#selfSambaHint", "正在读取 Samba 状态...");
     openModal("passwordModal");
+    try {
+      const result = await api("/api/account/security");
+      state.selfSecurity = result.data || {};
+      applySelfSecurity();
+    } catch (error) {
+      setText("#selfSambaHint", "无法读取 Samba 状态");
+      showFormError($("#sambaError"), error.message);
+    }
   }
 
   /* ------------------------------------------------------------------- util */
@@ -3278,7 +3936,6 @@
     $("#sidebarBackdrop").addEventListener("click", closeMobileSidebar);
     $("#logoutBtn").addEventListener("click", logout);
     $("#navSecurityBtn").addEventListener("click", openPasswordModal);
-    $("#topSettingsBtn").addEventListener("click", openPasswordModal);
     $("#changeDefaultPasswordBtn").addEventListener("click", openPasswordModal);
     $("#dismissPasswordBanner").addEventListener("click", () => {
       $("#defaultPasswordBanner").hidden = true;
@@ -3325,6 +3982,7 @@
     $("#killForm").addEventListener("submit", submitKill);
 
     $("#refreshJobsBtn").addEventListener("click", () => loadSlurm(true, true));
+    $("#refreshDocsBtn").addEventListener("click", () => loadDocs(true).catch(() => {}));
     $("#slurmSearch").addEventListener("input", (event) => {
       state.slurmSearch = event.target.value;
       renderSlurmJobs();
@@ -3354,6 +4012,21 @@
     });
     $("#addGroupForm").addEventListener("submit", submitAddGroup);
     $("#usersTableBody").addEventListener("click", (event) => {
+      const userSecurityButton = event.target.closest("[data-user-security]");
+      if (userSecurityButton) {
+        openUserSecurityModal(userSecurityButton.dataset.userSecurity);
+        return;
+      }
+      const selfSecurityButton = event.target.closest("[data-self-security]");
+      if (selfSecurityButton) {
+        openPasswordModal();
+        return;
+      }
+      const groupsButton = event.target.closest("[data-edit-groups]");
+      if (groupsButton) {
+        openUserGroupsModal(groupsButton.dataset.editGroups);
+        return;
+      }
       const adminButton = event.target.closest("[data-admin-user]");
       if (adminButton) {
         openAdminRoleModal(adminButton.dataset.adminUser);
@@ -3370,7 +4043,12 @@
     });
     $("#confirmDeleteAccountBtn").addEventListener("click", submitDeleteAccount);
     $("#confirmAdminRoleBtn").addEventListener("click", submitAdminRole);
+    $("#userGroupsForm").addEventListener("submit", submitUserGroups);
+    $("#userSecurityForm").addEventListener("submit", submitUserSecurity);
     $("#passwordForm").addEventListener("submit", submitPassword);
+    $("#sambaForm").addEventListener("submit", submitSamba);
+    $("#selfSambaSameAsLogin").addEventListener("change", applySelfSambaLinkState);
+    $("#userSambaLinksLogin").addEventListener("change", applyUserSambaLinksLoginState);
     $("#newPassword").addEventListener("input", updatePasswordStrength);
     $("#userSearch").addEventListener("input", renderUsers);
     $("#showSystemUsers").addEventListener("change", renderUsers);

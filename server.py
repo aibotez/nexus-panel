@@ -19,7 +19,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from core import __version__
 from core.accounts import RoleError, RoleStore, SystemAuthenticator, validate_regular_user
@@ -32,10 +32,18 @@ from core.auth import (
     SessionManager,
 )
 from core.collector import MetricsCollector
+from core.markdown_docs import render_markdown_page
 from core.remotes import RemoteError, RemoteMonitor, RemoteStore, probe, summarize_probe
 from core.settings import Settings, load_settings
 from core.slurm import SlurmError, SlurmMonitor
-from core.sysadmin import AuditLog, SystemAdmin, UsageScanner, UserError
+from core.sysadmin import (
+    AuditLog,
+    SystemAdmin,
+    UsageScanner,
+    UserError,
+    validate_new_password,
+    validate_samba_password,
+)
 
 LOGGER = logging.getLogger("nexus.http")
 MAX_BODY = 64 * 1024
@@ -62,6 +70,19 @@ STATIC_TYPES = {
     ".json": "application/json; charset=utf-8",
     ".map": "application/json; charset=utf-8",
 }
+DOC_INLINE_TYPES = {
+    ".pdf": "application/pdf",
+    ".md": "text/html; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+}
+DOC_HTML_CSP = (
+    "default-src 'none'; "
+    "style-src 'unsafe-inline'; "
+    "img-src 'data:'; "
+    "base-uri 'none'; "
+    "form-action 'none'; "
+    "frame-ancestors 'self'"
+)
 
 
 class Application:
@@ -318,6 +339,114 @@ class NexusHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _docs_root(self) -> Path:
+        return self.app.settings.docs_root.resolve()
+
+    def _list_docs(self) -> list[dict]:
+        root = self._docs_root()
+        if not root.is_dir():
+            return []
+        try:
+            items = list(root.iterdir())
+        except OSError:
+            return []
+        entries: list[dict] = []
+        for item in items:
+            if item.name.startswith("."):
+                continue
+            try:
+                resolved = item.resolve()
+                resolved.relative_to(root)
+                if not resolved.is_file():
+                    continue
+                stat = resolved.stat()
+            except (OSError, ValueError):
+                continue
+            extension = resolved.suffix.lower()
+            entries.append(
+                {
+                    "name": item.name,
+                    "size": stat.st_size,
+                    "modified": stat.st_mtime,
+                    "extension": extension.lstrip("."),
+                    "viewable": extension in DOC_INLINE_TYPES,
+                }
+            )
+        entries.sort(key=lambda entry: (-entry["modified"], entry["name"].lower()))
+        return entries
+
+    def _serve_doc_file(self, parsed) -> None:
+        query = parse_qs(parsed.query)
+        name = (query.get("name") or [""])[0]
+        if (
+            not name
+            or name.startswith(".")
+            or "/" in name
+            or "\\" in name
+            or "\x00" in name
+        ):
+            self._error(400, "文档名无效")
+            return
+        root = self._docs_root()
+        try:
+            target = (root / name).resolve()
+            target.relative_to(root)
+        except (ValueError, OSError):
+            self._error(404, "文档不存在")
+            return
+        if not root.is_dir() or not target.is_file():
+            self._error(404, "文档不存在")
+            return
+        try:
+            body = target.read_bytes()
+        except OSError:
+            self._error(404, "文档不存在")
+            return
+        download = (query.get("download") or ["0"])[0].lower() in {"1", "true", "yes"}
+        inline = (query.get("inline") or ["0"])[0].lower() in {"1", "true", "yes"}
+        extension = target.suffix.lower()
+        doc_csp: str | None = None
+        if inline and not download:
+            content_type = DOC_INLINE_TYPES.get(extension)
+            if not content_type:
+                self._error(400, "该文档不支持在线查看，请下载后打开")
+                return
+            disposition = "inline"
+            if extension == ".md":
+                source = body.decode("utf-8-sig", errors="replace")
+                download_url = (
+                    f"/api/docs/file?name={quote(target.name)}&download=1"
+                )
+                body = render_markdown_page(
+                    target.name, source, download_url=download_url
+                ).encode("utf-8")
+                doc_csp = DOC_HTML_CSP
+        else:
+            content_type = (
+                mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            )
+            disposition = "attachment"
+        fallback_name = "".join(
+            char if 32 <= ord(char) < 127 and char not in '"\\' else "_"
+            for char in target.name
+        ) or "document"
+        disposition_header = (
+            f"{disposition}; filename=\"{fallback_name}\"; "
+            f"filename*=UTF-8''{quote(target.name)}"
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition", disposition_header)
+        self.send_header("Cache-Control", "no-store, max-age=0")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if doc_csp:
+            self.send_header("Content-Security-Policy", doc_csp)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
     # -------------------------------------------------------------------- GET
     def do_GET(self) -> None:  # noqa: N802
         try:
@@ -355,6 +484,24 @@ class NexusHandler(BaseHTTPRequestHandler):
                         "version": __version__,
                     },
                 )
+                return
+            if path == "/api/account/security":
+                session = self._require_session()
+                if session is None:
+                    return
+                builtin = session.username == self.app.auth.username
+                payload = {
+                    "username": session.username,
+                    "authSource": "builtin" if builtin else "system",
+                    "isBuiltinAdmin": builtin,
+                    "canChangeLoginPassword": True,
+                    "sambaAvailable": False,
+                    "sambaExists": False,
+                    "sambaEnabled": False,
+                }
+                if not builtin:
+                    payload.update(self.app.admin.samba_status(session.username))
+                self._send_json(200, {"ok": True, "data": payload})
                 return
             if path == "/api/metrics":
                 if self._require_session() is None:
@@ -426,6 +573,16 @@ class NexusHandler(BaseHTTPRequestHandler):
                     200, {"ok": True, "data": self.app.slurm.snapshot(force=force)}
                 )
                 return
+            if path == "/api/docs":
+                if self._require_session() is None:
+                    return
+                self._send_json(200, {"ok": True, "data": {"docs": self._list_docs()}})
+                return
+            if path == "/api/docs/file":
+                if self._require_session() is None:
+                    return
+                self._serve_doc_file(parsed)
+                return
             if path in {"/login", "/login/"}:
                 if self._current_session() is not None:
                     self._redirect("/")
@@ -483,29 +640,189 @@ class NexusHandler(BaseHTTPRequestHandler):
                     return
                 if not self._check_csrf(session):
                     return
-                if session.username != self.app.auth.username:
-                    self._error(403, "系统账户请使用服务器终端的 passwd 命令修改密码")
+                body = self._read_json()
+                if body is None:
+                    return
+                current_password = body.get("currentPassword")
+                new_password = body.get("newPassword")
+                if session.username == self.app.auth.username:
+                    try:
+                        self.app.auth.change_password(
+                            str(current_password or ""),
+                            str(new_password or ""),
+                        )
+                    except AuthError as exc:
+                        self._error(400, str(exc))
+                        return
+                    self.app.sessions.revoke_all(session.username)
+                    self.app.audit.write(
+                        session.username,
+                        "auth.password",
+                        session.username,
+                        self._client_ip(),
+                        "ok",
+                    )
+                    self._send_json(
+                        200,
+                        {"ok": True, "message": "密码已更新，请使用新密码重新登录"},
+                        cookie=self._clear_cookie(),
+                    )
+                    return
+                if not isinstance(current_password, str) or not current_password:
+                    self._error(400, "请输入当前登录密码")
+                    return
+                if not isinstance(new_password, str) or not new_password:
+                    self._error(400, "新密码不能为空")
+                    return
+                sync_samba = body.get("syncSamba", False)
+                if not isinstance(sync_samba, bool):
+                    self._error(400, "syncSamba 必须是布尔值")
+                    return
+                try:
+                    verified = self.app.system_auth.authenticate(
+                        session.username, current_password
+                    )
+                except RuntimeError as exc:
+                    self._error(503, str(exc))
+                    return
+                if not verified:
+                    self.app.audit.write(
+                        session.username,
+                        "auth.password",
+                        session.username,
+                        self._client_ip(),
+                        "denied",
+                    )
+                    self._error(400, "当前登录密码不正确")
+                    return
+                if sync_samba:
+                    if not self.app.admin.samba_available():
+                        self._error(500, "未安装 Samba，无法同步 Samba 密码")
+                        return
+                    if not self.app.admin.samba_status(session.username).get("sambaExists"):
+                        self._error(400, "当前账户尚未创建 Samba 账号，无法同步 Samba 密码")
+                        return
+                try:
+                    self.app.admin.set_user_password(
+                        session.username,
+                        new_password,
+                        session.username,
+                        self._client_ip(),
+                        action="auth.password",
+                    )
+                except UserError as exc:
+                    self._send_json(exc.status, {"ok": False, "error": exc.message, **exc.details})
+                    return
+                if sync_samba:
+                    try:
+                        self.app.admin.update_samba_account(
+                            session.username,
+                            enabled=None,
+                            password=new_password,
+                            actor=session.username,
+                            ip=self._client_ip(),
+                            action="account.samba",
+                        )
+                    except UserError as exc:
+                        self.app.sessions.revoke_all(session.username)
+                        self._send_json(
+                            exc.status,
+                            {
+                                "ok": False,
+                                "error": f"登录密码已更新，但 Samba 密码同步失败：{exc.message}",
+                                "requiresLogin": True,
+                                "partial": {
+                                    "passwordChanged": True,
+                                    "sambaPasswordChanged": False,
+                                },
+                            },
+                            cookie=self._clear_cookie(),
+                        )
+                        return
+                self.app.sessions.revoke_all(session.username)
+                message = (
+                    "登录密码已更新，Samba 密码已同步，请使用新密码重新登录"
+                    if sync_samba
+                    else "登录密码已更新，请使用新密码重新登录"
+                )
+                self._send_json(
+                    200,
+                    {"ok": True, "message": message},
+                    cookie=self._clear_cookie(),
+                )
+                return
+            if path == "/api/account/samba":
+                session = self._require_session()
+                if session is None:
+                    return
+                if not self._check_csrf(session):
+                    return
+                if session.username == self.app.auth.username:
+                    self._error(403, "内置管理员账户没有 Samba 账号")
                     return
                 body = self._read_json()
                 if body is None:
                     return
-                try:
-                    self.app.auth.change_password(
-                        str(body.get("currentPassword") or ""),
-                        str(body.get("newPassword") or ""),
-                    )
-                except AuthError as exc:
-                    self._error(400, str(exc))
+                enabled = body.get("sambaEnabled")
+                if enabled is not None and not isinstance(enabled, bool):
+                    self._error(400, "sambaEnabled 必须是布尔值")
                     return
-                self.app.sessions.revoke_all(session.username)
-                self.app.audit.write(
-                    session.username, "auth.password", session.username, self._client_ip(), "ok"
-                )
-                self._send_json(
-                    200,
-                    {"ok": True, "message": "密码已更新，请使用新密码重新登录"},
-                    cookie=self._clear_cookie(),
-                )
+                use_login_password = body.get("useLoginPassword", False)
+                if not isinstance(use_login_password, bool):
+                    self._error(400, "useLoginPassword 必须是布尔值")
+                    return
+                samba_password = body.get("sambaPassword")
+                if samba_password == "":
+                    samba_password = None
+                if samba_password is not None and not isinstance(samba_password, str):
+                    self._error(400, "Samba 密码格式无效")
+                    return
+                if use_login_password and samba_password is not None:
+                    self._error(400, "不能同时填写 Samba 密码并选择与登录密码一致")
+                    return
+                if enabled is None and samba_password is None and not use_login_password:
+                    self._error(400, "请选择是否启用 Samba 或设置 Samba 密码")
+                    return
+                current_password = body.get("currentPassword")
+                if not isinstance(current_password, str) or not current_password:
+                    self._error(400, "请输入当前登录密码")
+                    return
+                try:
+                    verified = self.app.system_auth.authenticate(
+                        session.username, current_password
+                    )
+                except RuntimeError as exc:
+                    self._error(503, str(exc))
+                    return
+                if not verified:
+                    self.app.audit.write(
+                        session.username,
+                        "account.samba",
+                        session.username,
+                        self._client_ip(),
+                        "denied",
+                    )
+                    self._error(400, "当前登录密码不正确")
+                    return
+                if use_login_password:
+                    samba_password = current_password
+                try:
+                    result = self.app.admin.update_samba_account(
+                        session.username,
+                        enabled=enabled,
+                        password=samba_password,
+                        actor=session.username,
+                        ip=self._client_ip(),
+                        action="account.samba",
+                    )
+                except UserError as exc:
+                    self._send_json(exc.status, {"ok": False, "error": exc.message, **exc.details})
+                    return
+                if use_login_password and result.get("passwordChanged"):
+                    result["message"] = result["message"].replace(
+                        "Samba 密码已更新", "Samba 密码已同步为当前登录密码", 1
+                    )
+                self._send_json(200, result)
                 return
             if path == "/api/users":
                 session = self._require_write()
@@ -513,6 +830,10 @@ class NexusHandler(BaseHTTPRequestHandler):
                     return
                 body = self._read_json()
                 if body is None:
+                    return
+                create_samba = body.get("createSamba", True)
+                if not isinstance(create_samba, bool):
+                    self._error(400, "createSamba 必须是布尔值")
                     return
                 try:
                     result = self.app.admin.create_user(
@@ -522,6 +843,7 @@ class NexusHandler(BaseHTTPRequestHandler):
                         body.get("group") or self.app.settings.default_group,
                         session.username,
                         self._client_ip(),
+                        create_samba=create_samba,
                     )
                 except UserError as exc:
                     self._send_json(exc.status, {"ok": False, "error": exc.message, **exc.details})
@@ -544,6 +866,25 @@ class NexusHandler(BaseHTTPRequestHandler):
                     )
                 except UserError as exc:
                     self._send_json(exc.status, {"ok": False, "error": exc.message})
+                    return
+                self._send_json(200, result)
+                return
+            if path == "/api/users/groups":
+                session = self._require_write()
+                if session is None:
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                try:
+                    result = self.app.admin.update_user_groups(
+                        body.get("username"),
+                        body.get("groups"),
+                        session.username,
+                        self._client_ip(),
+                    )
+                except UserError as exc:
+                    self._send_json(exc.status, {"ok": False, "error": exc.message, **exc.details})
                     return
                 self._send_json(200, result)
                 return
@@ -646,6 +987,135 @@ class NexusHandler(BaseHTTPRequestHandler):
                         else f"已将 {username} 设为只读账户",
                     },
                 )
+                return
+            if path == "/api/users/security":
+                session = self._require_write()
+                if session is None:
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                try:
+                    entry = self.app.admin.resolve_regular_user(body.get("username"))
+                except UserError as exc:
+                    self._send_json(exc.status, {"ok": False, "error": exc.message, **exc.details})
+                    return
+                username = entry.pw_name
+                password = body.get("password")
+                if password == "" or password is None:
+                    password = None
+                elif not isinstance(password, str):
+                    self._error(400, "登录密码格式无效")
+                    return
+                samba_enabled = body.get("sambaEnabled")
+                if samba_enabled is not None and not isinstance(samba_enabled, bool):
+                    self._error(400, "sambaEnabled 必须是布尔值")
+                    return
+                samba_password = body.get("sambaPassword")
+                if samba_password == "" or samba_password is None:
+                    samba_password = None
+                elif not isinstance(samba_password, str):
+                    self._error(400, "Samba 密码格式无效")
+                    return
+                samba_use_login_password = body.get("sambaUseLoginPassword", False)
+                if not isinstance(samba_use_login_password, bool):
+                    self._error(400, "sambaUseLoginPassword 必须是布尔值")
+                    return
+                if samba_use_login_password:
+                    if samba_password is not None:
+                        self._error(400, "不能同时填写 Samba 密码并勾选与登录密码一致")
+                        return
+                    if password is None:
+                        self._error(400, "Samba 密码与登录密码一致时，需要填写新登录密码")
+                        return
+                    samba_password = password
+                if password is None and samba_enabled is None and samba_password is None:
+                    self._error(400, "没有需要修改的账户设置")
+                    return
+                try:
+                    if password is not None:
+                        validate_new_password(password)
+                    if samba_password is not None:
+                        validate_samba_password(samba_password)
+                except UserError as exc:
+                    self._send_json(exc.status, {"ok": False, "error": exc.message, **exc.details})
+                    return
+                if samba_enabled is not None or samba_password is not None:
+                    if not self.app.admin.samba_available():
+                        self._error(500, "未安装 Samba，无法管理 SMB 账号")
+                        return
+                result: dict = {
+                    "ok": True,
+                    "username": username,
+                    "passwordChanged": False,
+                    "sambaPasswordChanged": False,
+                    "sambaEnabledChanged": False,
+                    "requiresLogin": False,
+                }
+                message_parts: list[str] = []
+                try:
+                    if password is not None:
+                        self.app.admin.set_user_password(
+                            username,
+                            password,
+                            session.username,
+                            self._client_ip(),
+                            action="user.password",
+                        )
+                        self.app.sessions.revoke_all(username)
+                        result["passwordChanged"] = True
+                        if username == session.username:
+                            result["requiresLogin"] = True
+                        message_parts.append("登录密码已更新")
+                    if samba_enabled is not None or samba_password is not None:
+                        samba_result = self.app.admin.update_samba_account(
+                            username,
+                            enabled=samba_enabled,
+                            password=samba_password,
+                            actor=session.username,
+                            ip=self._client_ip(),
+                            action="user.samba",
+                        )
+                        result.update(
+                            {
+                                "sambaAvailable": samba_result["sambaAvailable"],
+                                "sambaExists": samba_result["sambaExists"],
+                                "sambaEnabled": samba_result["sambaEnabled"],
+                                "sambaPasswordChanged": samba_result["passwordChanged"],
+                                "sambaEnabledChanged": samba_result["enabledChanged"],
+                            }
+                        )
+                        samba_message = samba_result["message"]
+                        if samba_use_login_password and samba_result["passwordChanged"]:
+                            samba_message = samba_message.replace(
+                                "Samba 密码已更新", "Samba 密码已同步为登录密码", 1
+                            )
+                        message_parts.append(samba_message)
+                except UserError as exc:
+                    error_payload = {
+                        "ok": False,
+                        "error": exc.message,
+                        **exc.details,
+                        "partial": result,
+                    }
+                    if result.get("requiresLogin"):
+                        self._send_json(
+                            exc.status,
+                            error_payload,
+                            cookie=self._clear_cookie(),
+                        )
+                    else:
+                        self._send_json(exc.status, error_payload)
+                    return
+                result["message"] = "；".join(message_parts) or "账户设置已更新"
+                if result["requiresLogin"]:
+                    self._send_json(
+                        200,
+                        result,
+                        cookie=self._clear_cookie(),
+                    )
+                    return
+                self._send_json(200, result)
                 return
             if path == "/api/processes/kill":
                 session = self._require_write()

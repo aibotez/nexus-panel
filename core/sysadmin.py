@@ -50,6 +50,15 @@ RESERVED_NAMES = {
 }
 PROTECTED_GROUPS = {"root", "sudo", "admin", "wheel"}
 PASSWORD_ALPHABET = string.ascii_letters + string.digits + "!@#%+-_"
+LMOD_BASHRC_SNIPPET = """# NEXUS Lmod environment modules
+if [ -f /etc/profile.d/lmod.sh ]; then
+    type module >/dev/null 2>&1 || . /etc/profile.d/lmod.sh
+    case ":${MODULEPATH:-}:" in
+        *":/data/modules:"*) ;;
+        *) export MODULEPATH="/data/modules${MODULEPATH:+:$MODULEPATH}" ;;
+    esac
+fi
+"""
 
 
 class UserError(Exception):
@@ -104,11 +113,23 @@ def _validate_name(value: object, kind: str) -> str:
     return value
 
 
-def _validate_new_password(value: str) -> str:
+def validate_new_password(value: str) -> str:
+    if not value:
+        raise UserError("新密码不能为空")
     if len(value) > 128:
-        raise UserError("用户密码不能超过 128 个字符")
-    if any(char in value for char in "\r\n:"):
-        raise UserError("用户密码不能包含换行或冒号")
+        raise UserError("密码不能超过 128 个字符")
+    if any(char in value for char in "\r\n:\x00"):
+        raise UserError("密码不能包含换行、冒号或空字符")
+    return value
+
+
+def validate_samba_password(value: str) -> str:
+    if not value:
+        raise UserError("Samba 密码不能为空")
+    if len(value) > 128:
+        raise UserError("Samba 密码不能超过 128 个字符")
+    if any(char in value for char in "\r\n\x00"):
+        raise UserError("Samba 密码不能包含换行或空字符")
     return value
 
 
@@ -346,14 +367,20 @@ class SystemAdmin:
             )
         return sessions
 
-    def groups(self) -> list[dict]:
-        primary_counts: dict[str, int] = {}
+    @staticmethod
+    def _private_gids() -> set[int]:
+        private_gids: set[int] = set()
         for user in pwd.getpwall():
             try:
-                primary = grp.getgrgid(user.pw_gid).gr_name
+                primary = grp.getgrgid(user.pw_gid)
             except KeyError:
                 continue
-            primary_counts[primary] = primary_counts.get(primary, 0) + 1
+            if primary.gr_name == user.pw_name:
+                private_gids.add(primary.gr_gid)
+        return private_gids
+
+    def groups(self) -> list[dict]:
+        private_gids = self._private_gids()
         groups = []
         for group in grp.getgrall():
             members = list(dict.fromkeys(group.gr_mem))
@@ -371,14 +398,216 @@ class SystemAdmin:
                     "members": all_members,
                     "memberCount": len(all_members),
                     "isSystem": group.gr_gid < 1000 or group.gr_gid >= 60000,
+                    "isPrivate": group.gr_gid in private_gids,
                 }
             )
         groups.sort(key=lambda item: (item["isSystem"], item["name"].lower()))
         return groups
 
+    def samba_available(self) -> bool:
+        return bool(shutil.which("smbpasswd") and shutil.which("pdbedit"))
+
+    def samba_accounts(self) -> dict[str, dict]:
+        pdbedit = shutil.which("pdbedit")
+        if not pdbedit:
+            return {}
+        try:
+            result = _run([pdbedit, "-L", "-v"], timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        if result.returncode != 0:
+            return {}
+        accounts: dict[str, dict] = {}
+        current: Optional[str] = None
+        for raw_line in result.stdout.splitlines():
+            line = raw_line.strip()
+            if line.startswith("Unix username:"):
+                current = line.split(":", 1)[1].strip()
+            elif line.startswith("Account Flags:") and current:
+                flags = line.split(":", 1)[1].strip().strip("[]").strip().upper()
+                accounts[current] = {"enabled": "D" not in flags}
+                current = None
+        return accounts
+
+    def samba_status(self, username: str) -> dict:
+        available = self.samba_available()
+        accounts = self.samba_accounts() if available else {}
+        account = accounts.get(username)
+        return {
+            "sambaAvailable": available,
+            "sambaExists": account is not None,
+            "sambaEnabled": bool(account and account.get("enabled")),
+        }
+
+    def resolve_regular_user(self, username: object) -> pwd.struct_passwd:
+        username = _validate_name(username, "用户名")
+        if username in RESERVED_NAMES:
+            raise UserError("该用户受系统保护，不支持此操作", status=403)
+        try:
+            entry = pwd.getpwnam(username)
+        except KeyError as exc:
+            raise UserError("用户不存在", status=404) from exc
+        if entry.pw_uid < 1000 or entry.pw_uid >= 60000:
+            raise UserError("系统账户不支持此操作", status=403)
+        return entry
+
+    def set_user_password(
+        self,
+        username: object,
+        password: object,
+        actor: str,
+        ip: str,
+        *,
+        action: str = "user.password",
+    ) -> dict:
+        entry = self.resolve_regular_user(username)
+        if not isinstance(password, str):
+            raise UserError("新密码格式无效")
+        password = validate_new_password(password)
+        result = _run(["chpasswd"], input_text=f"{entry.pw_name}:{password}\n", timeout=20)
+        if result.returncode != 0:
+            self.audit.write(actor, action, entry.pw_name, ip, "error")
+            raise _command_error("修改登录密码失败", result)
+        self.audit.write(
+            actor, action, entry.pw_name, ip, "ok", {"password_changed": True}
+        )
+        return {
+            "ok": True,
+            "username": entry.pw_name,
+            "passwordChanged": True,
+            "message": "登录密码已更新",
+        }
+
+    def update_samba_account(
+        self,
+        username: object,
+        *,
+        enabled: Optional[bool],
+        password: Optional[str],
+        actor: str,
+        ip: str,
+        action: str = "user.samba",
+    ) -> dict:
+        entry = self.resolve_regular_user(username)
+        username = entry.pw_name
+        if enabled is not None and not isinstance(enabled, bool):
+            raise UserError("sambaEnabled 必须是布尔值")
+        if password == "":
+            password = None
+        if password is not None:
+            if not isinstance(password, str):
+                raise UserError("Samba 密码格式无效")
+            password = validate_samba_password(password)
+        if enabled is None and password is None:
+            raise UserError("没有需要修改的 Samba 设置")
+        if not self.samba_available():
+            raise UserError("未安装 Samba，无法管理 SMB 账号", status=500)
+        accounts = self.samba_accounts()
+        current = accounts.get(username)
+        exists_before = current is not None
+        enabled_before = bool(current and current.get("enabled"))
+        if enabled is not None and not exists_before and password is None:
+            raise UserError("该用户尚未创建 Samba 账号，请填写 Samba 密码以创建")
+        smbpasswd = shutil.which("smbpasswd")
+        assert smbpasswd is not None
+        commands: list[dict] = []
+
+        def execute(cmd: list[str], input_text: Optional[str] = None) -> None:
+            result = _run(cmd, input_text=input_text, timeout=30)
+            commands.append(
+                {
+                    "command": " ".join(["sudo", *cmd]),
+                    "returncode": result.returncode,
+                    "ok": result.returncode == 0,
+                }
+            )
+            if result.returncode != 0:
+                raise _command_error("Samba 设置失败", result)
+
+        changed_password = False
+        changed_enabled = False
+        try:
+            exists_after = exists_before
+            enabled_now = enabled_before
+            if password is not None:
+                if exists_before:
+                    execute([smbpasswd, "-s", username], f"{password}\n{password}\n")
+                else:
+                    execute([smbpasswd, "-a", "-s", username], f"{password}\n{password}\n")
+                    exists_after = True
+                    enabled_now = True
+                changed_password = True
+            if exists_after and enabled is not None:
+                if enabled and not enabled_now:
+                    execute([smbpasswd, "-e", username])
+                    changed_enabled = True
+                elif not enabled and enabled_now:
+                    execute([smbpasswd, "-d", username])
+                    changed_enabled = True
+        except UserError:
+            self.audit.write(
+                actor,
+                action,
+                username,
+                ip,
+                "error",
+                {
+                    "password_changed": changed_password,
+                    "enabled_requested": enabled,
+                    "commands": commands,
+                },
+            )
+            raise
+
+        final = self.samba_accounts().get(username)
+        final_exists = final is not None
+        final_enabled = bool(final and final.get("enabled"))
+        message_parts: list[str] = []
+        if changed_password:
+            message_parts.append("Samba 密码已更新")
+        if changed_enabled:
+            message_parts.append("Samba 账号已启用" if enabled else "Samba 账号已禁用")
+        if not message_parts:
+            message_parts.append(
+                "Samba 账号已启用"
+                if final_enabled
+                else "Samba 账号已禁用"
+                if final_exists
+                else "Samba 账号保持关闭"
+            )
+        message = "，".join(message_parts)
+        self.audit.write(
+            actor,
+            action,
+            username,
+            ip,
+            "ok",
+            {
+                "password_changed": changed_password,
+                "enabled_changed": changed_enabled,
+                "exists_before": exists_before,
+                "enabled_before": enabled_before,
+                "exists_after": final_exists,
+                "enabled_after": final_enabled,
+                "commands": [item["command"] for item in commands if item["ok"]],
+            },
+        )
+        return {
+            "ok": True,
+            "username": username,
+            "sambaAvailable": True,
+            "sambaExists": final_exists,
+            "sambaEnabled": final_enabled,
+            "passwordChanged": changed_password,
+            "enabledChanged": changed_enabled,
+            "message": message,
+        }
+
     def list_users(self, metric_snapshot: dict) -> dict:
         usage_snapshot = self.usage.snapshot()
         usage_users = usage_snapshot.get("users", {})
+        samba_available = self.samba_available()
+        samba_accounts = self.samba_accounts() if samba_available else {}
         sessions = self.sessions()
         sessions_by_user: dict[str, list[dict]] = {}
         for session in sessions:
@@ -400,6 +629,7 @@ class SystemAdmin:
             stats = user_stats.get(str(entry.pw_uid), {})
             disk = usage_users.get(entry.pw_name, {})
             online_sessions = sessions_by_user.get(entry.pw_name, [])
+            samba = samba_accounts.get(entry.pw_name)
             users.append(
                 {
                     "username": entry.pw_name,
@@ -422,6 +652,8 @@ class SystemAdmin:
                     "scratchBytes": disk.get("scratchBytes"),
                     "scratchPath": disk.get("scratchPath", str(self.scratch_root / entry.pw_name)),
                     "usageErrors": disk.get("errors", []),
+                    "sambaExists": samba is not None,
+                    "sambaEnabled": bool(samba and samba.get("enabled")),
                 }
             )
         users.sort(
@@ -440,6 +672,7 @@ class SystemAdmin:
             "usageCalculatedAt": usage_snapshot.get("calculatedAt"),
             "usagePending": usage_snapshot.get("calculatedAt") is None,
             "defaultGroup": self.settings.default_group,
+            "sambaAvailable": samba_available,
             "onlineCount": len(sessions_by_user),
             "diskTotals": {
                 "homeBytes": sum(item.get("homeBytes") or 0 for item in regular),
@@ -456,7 +689,10 @@ class SystemAdmin:
         group: object,
         actor: str,
         ip: str,
+        create_samba: bool = True,
     ) -> dict:
+        if not isinstance(create_samba, bool):
+            raise UserError("createSamba 必须是布尔值")
         username = _validate_name(username, "用户名")
         if username in RESERVED_NAMES:
             raise UserError("该用户名为系统保留名称", status=409)
@@ -479,7 +715,7 @@ class SystemAdmin:
         else:
             if not isinstance(password, str):
                 raise UserError("密码格式无效")
-            password = _validate_new_password(password)
+            password = validate_new_password(password)
             generated = False
         home = f"/home/{username}"
         if os.path.exists(home):
@@ -540,6 +776,40 @@ class SystemAdmin:
             execute(["usermod", "-aG", group, username])
         except UserError as exc:
             errors.append(exc.message)
+
+        bashrc = Path(home) / ".bashrc"
+        try:
+            existing_bashrc = ""
+            if bashrc.exists():
+                try:
+                    existing_bashrc = bashrc.read_text(encoding="utf-8", errors="ignore")
+                except OSError as exc:
+                    raise UserError(f"读取 {bashrc} 失败：{exc}") from exc
+            if "/etc/profile.d/lmod.sh" not in existing_bashrc:
+                prefix = "" if not existing_bashrc or existing_bashrc.endswith("\n") else "\n"
+                execute(
+                    ["tee", "-a", str(bashrc)],
+                    input_text=f"{prefix}{LMOD_BASHRC_SNIPPET}",
+                )
+                execute(["chown", f"{username}:{group}", str(bashrc)])
+        except UserError as exc:
+            errors.append(exc.message)
+
+        samba_created = False
+        if create_samba:
+            smbpasswd = shutil.which("smbpasswd")
+            if not smbpasswd:
+                errors.append("未安装 Samba，未创建 SMB 账号")
+            else:
+                try:
+                    execute(
+                        [smbpasswd, "-a", "-s", username],
+                        input_text=f"{password}\n{password}\n",
+                        timeout=30,
+                    )
+                    samba_created = True
+                except UserError as exc:
+                    errors.append(f"SMB 账号创建失败：{exc.message}")
         self.usage.request_refresh()
         created = {
             "username": username,
@@ -548,11 +818,13 @@ class SystemAdmin:
             "gid": group_entry.gr_gid,
             "home": home,
             "scratch": str(scratch),
+            "sambaCreated": samba_created,
             "generatedPassword": password if generated else None,
         }
         details = {
             "group": group,
             "generated_password": generated,
+            "samba_created": samba_created,
             "commands": [item["command"] for item in commands if item["ok"]],
             "warnings": errors,
         }
@@ -568,7 +840,7 @@ class SystemAdmin:
             return {
                 "ok": True,
                 "partial": True,
-                "message": "用户已创建，但共享目录配置未完全成功",
+                "message": "用户已创建，但部分配置未完全成功",
                 "user": created,
                 "warnings": errors,
                 "commands": [item["command"] for item in commands],
@@ -580,6 +852,104 @@ class SystemAdmin:
             "user": created,
             "warnings": [],
             "commands": [item["command"] for item in commands],
+        }
+
+    def update_user_groups(
+        self, username: object, groups: object, actor: str, ip: str
+    ) -> dict:
+        username = _validate_name(username, "用户名")
+        if username in RESERVED_NAMES:
+            raise UserError("该用户受系统保护，不能修改用户组", status=403)
+        try:
+            entry = pwd.getpwnam(username)
+        except KeyError as exc:
+            raise UserError(f"用户 {username} 不存在", status=404) from exc
+        if entry.pw_uid < 1000 or entry.pw_uid >= 60000:
+            raise UserError("系统账户不能修改用户组", status=403)
+        if not isinstance(groups, list):
+            raise UserError("用户组列表格式无效")
+        if len(groups) > 64:
+            raise UserError("用户组数量过多")
+        private_gids = self._private_gids()
+        shared: dict[str, grp.struct_group] = {}
+        for group in grp.getgrall():
+            if group.gr_gid < 1000 or group.gr_gid >= 60000 or group.gr_gid in private_gids:
+                continue
+            shared[group.gr_name] = group
+        desired: set[str] = set()
+        for item in groups:
+            name = _validate_name(item, "用户组")
+            if name not in shared:
+                raise UserError(f"{name} 不是可调整的共享用户组")
+            desired.add(name)
+        name_by_gid = {group.gr_gid: group.gr_name for group in grp.getgrall()}
+        primary = name_by_gid.get(entry.pw_gid, str(entry.pw_gid))
+        if primary in shared and primary not in desired:
+            raise UserError(f"{primary} 是 {username} 的主组，不能从共享组中移除")
+        current = {
+            name_by_gid[gid]
+            for gid in os.getgrouplist(entry.pw_name, entry.pw_gid)
+            if gid in name_by_gid
+        }
+        current_shared = {name for name in current if name in shared}
+        to_add = sorted(desired - current_shared, key=str.lower)
+        to_remove = sorted(current_shared - desired, key=str.lower)
+        if not to_add and not to_remove:
+            self.audit.write(
+                actor, "user.groups", username, ip, "ok", {"added": [], "removed": []}
+            )
+            return {
+                "ok": True,
+                "username": username,
+                "added": [],
+                "removed": [],
+                "groups": sorted(desired, key=str.lower),
+                "message": "共享用户组未发生变化",
+            }
+        commands: list[dict] = []
+
+        def execute(cmd: list[str], prefix: str) -> None:
+            result = _run(cmd, timeout=60)
+            commands.append(
+                {
+                    "command": " ".join(["sudo", *cmd]),
+                    "returncode": result.returncode,
+                    "ok": result.returncode == 0,
+                }
+            )
+            if result.returncode != 0:
+                raise _command_error(prefix, result)
+
+        try:
+            if to_add:
+                execute(["usermod", "-aG", ",".join(to_add), username], "添加用户组失败")
+            for group_name in to_remove:
+                execute(["gpasswd", "-d", username, group_name], f"从用户组 {group_name} 移除失败")
+        except UserError:
+            self.audit.write(
+                actor,
+                "user.groups",
+                username,
+                ip,
+                "error",
+                {"added": to_add, "removed": to_remove, "commands": commands},
+            )
+            raise
+        self.audit.write(
+            actor,
+            "user.groups",
+            username,
+            ip,
+            "ok",
+            {"added": to_add, "removed": to_remove},
+        )
+        return {
+            "ok": True,
+            "username": username,
+            "added": to_add,
+            "removed": to_remove,
+            "groups": sorted(desired, key=str.lower),
+            "message": "共享用户组已更新",
         }
 
     def _lookup_uid(self, username: str) -> Optional[int]:
@@ -670,6 +1040,12 @@ class SystemAdmin:
             except KeyError:
                 return False
 
+        pdbedit = shutil.which("pdbedit")
+        samba_existed = False
+        if pdbedit:
+            lookup = execute([pdbedit, "-L", "-u", username], timeout=15)
+            samba_existed = lookup.returncode == 0
+
         result = execute(["userdel", "-r", username])
         if result.returncode != 0 and force and user_exists():
             terminated += self._terminate_user_processes(username, entry.pw_uid)
@@ -686,6 +1062,14 @@ class SystemAdmin:
             raise _command_error("删除用户失败", result)
 
         warnings: list[str] = []
+        samba_removed = False
+        if samba_existed and pdbedit:
+            samba_result = execute([pdbedit, "-x", "-u", username], timeout=20)
+            if samba_result.returncode == 0:
+                samba_removed = True
+            else:
+                detail = (samba_result.stderr or samba_result.stdout or "").strip()[:160]
+                warnings.append(f"SMB 账号 {username} 未能删除：{detail or '命令执行失败'}")
         group_removed = False
         if private_group is not None:
             try:
@@ -750,6 +1134,7 @@ class SystemAdmin:
             "scratch": str(scratch),
             "scratchRemoved": scratch_removed,
             "privateGroupRemoved": group_removed,
+            "sambaRemoved": samba_removed,
             "terminatedProcesses": terminated,
         }
         self.audit.write(
@@ -763,6 +1148,7 @@ class SystemAdmin:
                 "home_removed": home_removed,
                 "scratch_removed": scratch_removed,
                 "private_group_removed": group_removed,
+                "samba_removed": samba_removed,
                 "force": force,
                 "terminated_processes": terminated,
                 "warnings": warnings,

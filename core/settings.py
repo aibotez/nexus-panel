@@ -9,6 +9,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 STATIC_DIR = BASE_DIR / "static"
+DOCS_DIR = BASE_DIR / "docs"
 CONFIG_FILE = BASE_DIR / "config.json"
 # Single admin-managed fleet config shared by the panel and all users running
 # distributed_sweep.py. Kept outside the 0700 tree so normal users can read it.
@@ -27,6 +28,7 @@ DEFAULT_CONFIG = {
     "trust_proxy": False,
     "node_label": "服务器1",
     "remote_poll_seconds": 5,
+    "docs_dir": str(DOCS_DIR),
 }
 
 
@@ -44,6 +46,7 @@ class Settings:
     trust_proxy: bool = False
     node_label: str = "服务器1"
     remote_poll_seconds: int = 5
+    docs_dir: str = str(DOCS_DIR)
 
     @property
     def auth_file(self) -> Path:
@@ -72,6 +75,13 @@ class Settings:
     @property
     def static_dir(self) -> Path:
         return STATIC_DIR
+
+    @property
+    def docs_root(self) -> Path:
+        configured = Path(self.docs_dir).expanduser()
+        if not configured.is_absolute():
+            configured = BASE_DIR / configured
+        return configured
 
 
 def _bool(value: object, fallback: bool) -> bool:
@@ -126,6 +136,7 @@ def load_settings() -> Settings:
         scratch_root = "/data/scratch"
     group = str(merged.get("default_group") or "usergroup").strip()
     node_label = str(merged.get("node_label") or "服务器1").strip()[:40] or "服务器1"
+    docs_dir = str(merged.get("docs_dir") or DOCS_DIR).strip() or str(DOCS_DIR)
 
     return Settings(
         host=str(merged.get("host") or "0.0.0.0"),
@@ -142,4 +153,5 @@ def load_settings() -> Settings:
         trust_proxy=_bool(merged.get("trust_proxy"), False),
         node_label=node_label,
         remote_poll_seconds=_bounded_int(merged.get("remote_poll_seconds"), 5, 2, 60),
+        docs_dir=docs_dir,
     )
